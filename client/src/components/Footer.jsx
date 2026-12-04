@@ -1,8 +1,10 @@
 // Footer: software-style footer (brand, product links, platform, contact, status bar)
 // File location: src/components/Footer.jsx
-const PLATFORM = ["Health checks", "Incident log", "Chaos testing", "AI diagnosis"];
+import { Link } from "react-router-dom";
 
-export default function Footer({ onOpenConsole }) {
+const PLATFORM = ["Order booking", "Secure checkout demo", "Live rider map", "Delivery updates"];
+
+export default function Footer() {
   return (
     <footer className="footer">
       <div className="container">
@@ -12,11 +14,10 @@ export default function Footer({ onOpenConsole }) {
               <svg className="nav__icon" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M3 12h4l2-6 4 12 2-6h6" />
               </svg>
-              <span>HealTrack <span className="nav__ai">AI</span></span>
+              <span>HealTrack</span>
             </div>
             <p className="footer__about">
-              Self-healing delivery tracking. Detects failures, recovers automatically
-              and shows the measured result.
+              A simple, transparent way to book deliveries and follow each milestone from confirmation to doorstep.
             </p>
           </div>
 
@@ -24,8 +25,8 @@ export default function Footer({ onOpenConsole }) {
             <h4 className="footer__title">Product</h4>
             <ul className="footer__list">
               <li><a className="footer__link" href="#how-it-works">How it works</a></li>
-              <li><a className="footer__link" href="#mechanisms">Mechanisms</a></li>
-              <li><button type="button" className="footer__link" onClick={onOpenConsole}>Delivery console</button></li>
+              <li><a className="footer__link" href="#how-it-works">Delivery tracking</a></li>
+              <li><Link className="footer__link" to="/console">Delivery console</Link></li>
             </ul>
           </nav>
 
@@ -35,7 +36,7 @@ export default function Footer({ onOpenConsole }) {
               {PLATFORM.map((name) => (
                 <li className="footer__soon" key={name}>
                   {name}
-                  <span className="footer__tag">Soon</span>
+                  <span className="footer__tag">Included</span>
                 </li>
               ))}
             </ul>
@@ -51,9 +52,9 @@ export default function Footer({ onOpenConsole }) {
         </div>
 
         <div className="footer__bottom">
-          <span>HealTrack AI © 2026</span>
+          <span>HealTrack © 2026</span>
           <div className="footer__meta">
-            <span className="mono">v0.1 prototype</span>
+            <span className="mono">Customer experience</span>
             <span className="footer__env"><span className="dot dot--teal" />Demo environment</span>
             <span>Simulated rider, not real GPS</span>
           </div>

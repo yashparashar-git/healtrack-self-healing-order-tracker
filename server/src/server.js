@@ -1,88 +1,4 @@
 
-// const express = require("express");
-// const mongoose = require("mongoose");
-// const cors = require("cors");
-// require("dotenv").config();
-
-// const orderRoutes = require("./routes/orderRoutes");
-// const reliabilityRoutes = require("./routes/reliabilityRoutes");
-
-// const app = express();
-
-// app.use(cors());
-// app.use(express.json());
-// app.use(express.urlencoded({ extended: true }));
-
-// app.get("/", (req, res) => {
-//   res.json({
-//     message: "HealTrack API is running",
-//   });
-// });
-
-// app.get("/api/health", (req, res) => {
-//   const connected = mongoose.connection.readyState === 1;
-
-//   res.status(connected ? 200 : 503).json({
-//     status: connected ? "healthy" : "not_ready",
-//     service: "HealTrack API",
-//     database: connected ? "connected" : "disconnected",
-//     timestamp: new Date().toISOString(),
-//     uptimeSeconds: Math.floor(process.uptime()),
-//   });
-// });
-
-// app.use("/api/orders", orderRoutes);
-// app.use("/api/reliability", reliabilityRoutes);
-
-
-// async function startServer() {
-//   const mongoUri = process.env.MONGODB_URI;
-
-//   if (!mongoUri) {
-//     console.error("MONGODB_URI is missing from .env");
-//     process.exit(1);
-//   }
-
-//   try {
-//     await mongoose.connect(mongoUri, {
-//       serverSelectionTimeoutMS: 5000,
-//     });
-
-//     console.log("MongoDB Atlas connected successfully");
-
-//     const PORT = process.env.PORT || 5000;
-//     if (process.env.ENABLE_CRASH_DEMO === "true") {
-//   app.post("/api/demo/crash", (req, res) => {
-//     console.log("CRASH DEMO: Intentional process exit triggered");
-
-//     res.status(202).json({
-//       success: true,
-//       message: "Crash simulation triggered"
-//     });
-
-//     setTimeout(() => {
-//       process.exit(1);
-//     }, 300);
-//   });
-// }
-
-//     // app.listen(PORT, () => {
-//     //   console.log(`HealTrack API running at http://localhost:${PORT}`);
-//     // });
-//     const server = app.listen(PORT, "127.0.0.1", () => {
-//   console.log(`HealTrack API listening at http://127.0.0.1:${PORT}`);
-// });
-
-// server.on("error", (error) => {
-//   console.error("HTTP SERVER ERROR:", error.message);
-// });
-//   } catch (error) {
-//     console.error("MongoDB connection failed:", error.message);
-//     process.exit(1);
-//   }
-// }
-
-// startServer();
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
@@ -91,113 +7,252 @@ require("dotenv").config({ quiet: true });
 const orderRoutes = require("./routes/orderRoutes");
 const reliabilityRoutes = require("./routes/reliabilityRoutes");
 const chaosRoutes = require("./routes/chaosRoutes");
-const { resumeActiveSimulations } = require("./services/riderSimulation");
+const authRoutes = require("./routes/authRoutes");
+
 const { startMonitor } = require("./services/trackingHealer");
-const { finalizeAfterStartup, isSupervised, startRun } = require("./services/chaosRunner");
-const { chaosEnabled, requireChaosAccess } = require("./middleware/chaosGuard");
+const { resumeActiveSimulations } = require("./services/riderSimulation");
+const { finalizeAfterStartup } = require("./services/chaosRunner");
+const {
+  chaosEnabled,
+  requireChaosAccess,
+} = require("./middleware/chaosGuard");
 
 const app = express();
 
-app.use(cors());
-app.use(express.json());
+// --------------------------------------------------
+// CORS CONFIGURATION
+// --------------------------------------------------
+
+const allowedOrigins = process.env.CLIENT_URL
+  ? process.env.CLIENT_URL.split(",").map((origin) => origin.trim())
+  : ["http://localhost:5173"];
+
+app.use(
+  cors({
+    // origin: (origin, callback) => {
+
+    //   if (!origin || allowedOrigins.includes(origin)) {
+    //     return callback(null, true);
+    //   }
+
+    //   return callback(new Error("Not allowed by CORS"));
+    // },
+
+origin: (origin, callback) => {
+  console.log("CORS request origin:", origin);
+  console.log("Allowed origins:", allowedOrigins);
+
+  if (!origin || allowedOrigins.includes(origin)) {
+    return callback(null, true);
+  }
+
+  console.error("Blocked CORS origin:", origin);
+  return callback(new Error("Not allowed by CORS"));
+},
+
+    credentials: true,
+  })
+);
+
+// --------------------------------------------------
+// MIDDLEWARE
+// --------------------------------------------------
+
+app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true }));
 
+// --------------------------------------------------
+// BASIC ROUTES
+// --------------------------------------------------
+
 app.get("/", (req, res) => {
-  res.json({ message: "HealTrack API is running" });
+  res.status(200).json({
+    success: true,
+    message: "HealTrack API is running",
+  });
 });
 
 app.get("/api/health", (req, res) => {
-  const connected = mongoose.connection.readyState === 1;
+  const databaseConnected = mongoose.connection.readyState === 1;
 
-  res.status(connected ? 200 : 503).json({
-    status: connected ? "healthy" : "not_ready",
-    service: "HealTrack API",
-    database: connected ? "connected" : "disconnected",
-    timestamp: new Date().toISOString(),
-    uptimeSeconds: Math.floor(process.uptime()),
+  res.status(databaseConnected ? 200 : 503).json({
+    success: databaseConnected,
+    status: databaseConnected ? "healthy" : "degraded",
+    database: databaseConnected ? "connected" : "disconnected",
+    uptime: process.uptime(),
     pid: process.pid,
-    supervisor: isSupervised() ? "pm2" : "none",
   });
 });
+
+// --------------------------------------------------
+// API ROUTES
+// --------------------------------------------------
 
 app.use("/api/orders", orderRoutes);
 app.use("/api/reliability", reliabilityRoutes);
 app.use("/api/chaos", chaosRoutes);
+app.use("/api/auth", authRoutes);
 
-// Previous crash-demo endpoint, now routed through the Chaos Lab runner so
-// the crash is persisted, guarded and verified after the restart.
-app.post("/api/demo/crash", requireChaosAccess, async (req, res) => {
-  try {
-    const run = await startRun({ scenario: "process_crash", triggeredBy: "legacy /api/demo/crash" });
-    res.status(202).json({ success: true, message: "Crash run started", runId: run.runId });
-  } catch (error) {
-    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+// --------------------------------------------------
+// LEGACY DEMO CRASH ROUTE
+// --------------------------------------------------
+
+app.post(
+  "/api/demo/crash",
+  requireChaosAccess,
+  async (req, res, next) => {
+    try {
+      if (!chaosEnabled()) {
+        return res.status(403).json({
+          success: false,
+          message: "Chaos testing is disabled",
+        });
+      }
+
+      return res.status(410).json({
+        success: false,
+        message:
+          "This legacy crash endpoint is disabled. Use the controlled Chaos Lab workflow.",
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
-// Malformed JSON and other unexpected errors return safe JSON, no stack.
-app.use((error, req, res, next) => {
-  if (res.headersSent) return next(error);
-  const status = error.status || error.statusCode || 500;
-  if (status >= 500) console.error("Unhandled error:", error);
-  return res.status(status).json({
+// --------------------------------------------------
+// NOT FOUND HANDLER
+// --------------------------------------------------
+
+app.use((req, res) => {
+  res.status(404).json({
     success: false,
-    message: status === 400 ? "Malformed request body" : "Internal server error",
+    message: "API route not found",
+    path: req.originalUrl,
   });
 });
 
-async function startServer() {
-  const mongoUri = process.env.MONGODB_URI;
+// --------------------------------------------------
+// GLOBAL ERROR HANDLER
+// --------------------------------------------------
 
-  if (!mongoUri) {
-    console.error("MONGODB_URI is missing from .env");
-    process.exit(1);
+app.use((err, req, res, next) => {
+  console.error("Server error:", err.message);
+
+  if (res.headersSent) {
+    return next(err);
   }
 
+  const statusCode = err.statusCode || 500;
+
+  res.status(statusCode).json({
+    success: false,
+    message:
+      statusCode === 500
+        ? "Internal server error"
+        : err.message,
+  });
+});
+
+// --------------------------------------------------
+// SERVER STARTUP
+// --------------------------------------------------
+
+async function startServer() {
   try {
+    const mongoUri = process.env.MONGODB_URI;
+
+    if (!mongoUri) {
+      throw new Error("MONGODB_URI is missing in the environment");
+    }
+
     await mongoose.connect(mongoUri, {
-      serverSelectionTimeoutMS: 5000,
+      serverSelectionTimeoutMS: 10000,
     });
 
-    console.log("MongoDB Atlas connected successfully");
+    console.log("MongoDB connected successfully");
+
+    // Restore previously active rider simulations.
+    try {
+      const resumed = await resumeActiveSimulations();
+
+      console.log(
+        `Rider simulations resumed: ${resumed.length}`
+      );
+    } catch (error) {
+      console.error(
+        "Rider simulation resume failed:",
+        error.message
+      );
+    }
 
     const PORT = Number(process.env.PORT) || 5000;
 
-    const server = app.listen(PORT, "127.0.0.1", async () => {
-      console.log(`HealTrack API listening at http://127.0.0.1:${PORT}`);
-      console.log(
-        `Chaos Lab: ${chaosEnabled().enabled ? "enabled (localhost only)" : "disabled"}; supervisor: ${isSupervised() ? "PM2" : "none"}`
-      );
+    const server = app.listen(PORT, "0.0.0.0", () => {
+      console.log(`HealTrack server running on port ${PORT}`);
 
+      // Detection only. Recovery still requires admin approval.
       try {
-        // Verify crash incidents from a previous process and close
-        // interrupted Chaos Lab runs.
-        const verified = await finalizeAfterStartup({ port: PORT });
-        if (verified > 0) console.log(`Verified ${verified} crash incident(s) after restart`);
-
-        // Resume rider workers that were running before the restart.
-        const resumed = await resumeActiveSimulations();
-        if (resumed.length) console.log(`Resumed ${resumed.length} rider simulation(s)`);
+        startMonitor();
+        console.log("Tracking monitor started");
       } catch (error) {
-        console.error("Startup recovery error:", error.message);
+        console.error(
+          "Tracking monitor startup failed:",
+          error.message
+        );
       }
 
-      startMonitor();
+      // Observe a supervised process restart after the API is listening.
+      // This records verification evidence only; admin approval is still required.
+      finalizeAfterStartup({ port: PORT }).catch((error) => {
+        console.error("Post-restart verification failed:", error.message);
+      });
     });
 
     server.on("error", (error) => {
-      console.error("HTTP SERVER ERROR:", error.message);
+      console.error("HTTP server error:", error.message);
+
       if (error.code === "EADDRINUSE") {
         console.error(
-          `Port ${PORT} is already in use. Stop the other HealTrack API (npm run pm2:stop, or close the other terminal) and start again.`
+          `Port ${PORT} is already in use. Stop the other HealTrack server before restarting.`
         );
-        process.exit(1);
       }
+
+      process.exit(1);
     });
+
+    // --------------------------------------------------
+    // GRACEFUL SHUTDOWN
+    // --------------------------------------------------
+
+    let shuttingDown = false;
+
+    const shutdown = async (signal) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+
+      console.log(`${signal} received. Shutting down...`);
+
+      server.close(async () => {
+        try {
+          await mongoose.connection.close();
+          console.log("MongoDB connection closed");
+          process.exit(0);
+        } catch (error) {
+          console.error("Shutdown error:", error.message);
+          process.exit(1);
+        }
+      });
+    };
+
+    process.once("SIGINT", () => shutdown("SIGINT"));
+    process.once("SIGTERM", () => shutdown("SIGTERM"));
   } catch (error) {
-    console.error("MongoDB connection failed:", error.message);
+    console.error("Server startup failed:", error.message);
     process.exit(1);
   }
 }
 
 startServer();
+
+module.exports = app;

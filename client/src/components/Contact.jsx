@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 // TODO: yahan apna email likho. Form "Send" dabane par user ka email app khulta hai.
-const CONTACT_EMAIL = "your-email@example.com";
+const CONTACT_EMAIL = "parashar2415@gmail.com";
 const TOPICS = ["General question", "Demo request", "Report an issue", "Collaboration"];
 
 export default function Contact() {

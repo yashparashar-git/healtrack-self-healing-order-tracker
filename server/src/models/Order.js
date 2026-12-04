@@ -1,106 +1,3 @@
-// const mongoose = require("mongoose");
-
-// const coordinatesSchema = new mongoose.Schema(
-//   {
-//     name: {
-//       type: String,
-//       trim: true,
-//       default: "",
-//     },
-//     latitude: {
-//       type: Number,
-//       default: null,
-//     },
-//     longitude: {
-//       type: Number,
-//       default: null,
-//     },
-//   },
-//   { _id: false }
-// );
-
-// const orderSchema = new mongoose.Schema(
-//   {
-//     orderNumber: {
-//       type: String,
-//       required: true,
-//       unique: true,
-//     },
-
-//     customerName: {
-//       type: String,
-//       required: true,
-//       trim: true,
-//     },
-
-//     deliveryAddress: {
-//       type: String,
-//       required: true,
-//       trim: true,
-//     },
-
-//     pickupLocation: {
-//       type: coordinatesSchema,
-//       default: () => ({
-//         name: "Ajmer Delivery Hub",
-//         latitude: 26.4499,
-//         longitude: 74.6399,
-//       }),
-//     },
-
-//     destinationLocation: {
-//       type: coordinatesSchema,
-//       default: () => ({
-//         name: "",
-//         latitude: null,
-//         longitude: null,
-//       }),
-//     },
-
-//     location: {
-//       latitude: {
-//         type: Number,
-//         default: 26.4499,
-//       },
-//       longitude: {
-//         type: Number,
-//         default: 74.6399,
-//       },
-//       updatedAt: {
-//         type: Date,
-//         default: Date.now,
-//       },
-//     },
-
-//     routeCoordinates: {
-//       type: [[Number]],
-//       default: [],
-//     },
-
-//     routeProgress: {
-//       type: Number,
-//       default: 0,
-//       min: 0,
-//     },
-
-//     status: {
-//       type: String,
-//       enum: [
-//         "Placed",
-//         "Confirmed",
-//         "Preparing",
-//         "Out for Delivery",
-//         "Delivered",
-//       ],
-//       default: "Placed",
-//     },
-//   },
-//   {
-//     timestamps: true,
-//   }
-// );
-
-// module.exports = mongoose.model("Order", orderSchema);
 
 const mongoose = require("mongoose");
 
@@ -125,6 +22,15 @@ const coordinatesSchema = new mongoose.Schema(
 
 const orderSchema = new mongoose.Schema(
   {
+    // Order owner (logged-in customer)
+    // Kept optional temporarily for legacy orders.
+    userId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      index: true,
+    },
+
     orderNumber: {
       type: String,
       required: true,
@@ -132,10 +38,18 @@ const orderSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // Customer details
     customerName: {
       type: String,
       required: true,
       trim: true,
+    },
+
+    customerPhone: {
+      type: String,
+      required: true,
+      trim: true,
+      match: [/^[6-9]\d{9}$/, "Enter a valid 10-digit mobile number"],
     },
 
     deliveryAddress: {
@@ -144,6 +58,63 @@ const orderSchema = new mongoose.Schema(
       trim: true,
     },
 
+    deliveryType: {
+      type: String,
+      required: true,
+      trim: true,
+      default: "Parcel delivery",
+    },
+
+    // Pricing
+    subtotal: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    deliveryFee: {
+      type: Number,
+      default: 49,
+      min: 0,
+    },
+
+    totalAmount: {
+      type: Number,
+      default: 49,
+      min: 0,
+    },
+
+    distanceKm: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    estimatedDeliveryMinutes: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // Demo payment details
+    paymentMethod: {
+      type: String,
+      enum: ["UPI", "Card", "Cash on Delivery", null],
+      default: null,
+    },
+
+    paymentStatus: {
+      type: String,
+      enum: ["Pending", "Paid", "Failed"],
+      default: "Pending",
+    },
+
+    paidAt: {
+      type: Date,
+      default: null,
+    },
+
+    // Pickup and destination
     pickupLocation: {
       type: coordinatesSchema,
       default: () => ({
@@ -162,6 +133,7 @@ const orderSchema = new mongoose.Schema(
       }),
     },
 
+    // Current rider location
     location: {
       latitude: {
         type: Number,
@@ -177,6 +149,7 @@ const orderSchema = new mongoose.Schema(
       },
     },
 
+    // Route details
     routeCoordinates: {
       type: [[Number]],
       default: [],
@@ -214,6 +187,7 @@ const orderSchema = new mongoose.Schema(
       },
     },
 
+    // Order status
     status: {
       type: String,
       enum: [
@@ -226,8 +200,7 @@ const orderSchema = new mongoose.Schema(
       default: "Placed",
     },
 
-    // Tracking health. lastSuccessfulLocationAt is only set when a validated
-    // location was actually persisted, so a stale location is never "live".
+    // Tracking health
     tracking: {
       simulationActive: {
         type: Boolean,

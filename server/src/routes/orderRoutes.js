@@ -1,631 +1,9 @@
-
-// const express = require("express");
-// const mongoose = require("mongoose");
-// const Order = require("../models/Order");
-
-// const router = express.Router();
-
-// const simulations = new Map();
-
-// const statuses = [
-//   "Placed",
-//   "Confirmed",
-//   "Preparing",
-//   "Out for Delivery",
-//   "Delivered",
-// ];
-
-
-// const PICKUP = {
-//   name: "Ajmer Delivery Hub",
-//   latitude: 26.4499,
-//   longitude: 74.6399,
-// };
-
-// const UPDATE_INTERVAL_MS = 3000;
-
-// function validId(id) {
-//   return mongoose.isValidObjectId(id);
-// }
-// const {
-//   getRoadRouteWithHealing,
-// } = require("../services/osrmService");
-
-// function validCoordinates(latitude, longitude) {
-//   return (
-//     Number.isFinite(latitude) &&
-//     Number.isFinite(longitude) &&
-//     latitude >= -90 &&
-//     latitude <= 90 &&
-//     longitude >= -180 &&
-//     longitude <= 180
-//   );
-// }
-
-// // Convert an address into coordinates using Nominatim.
-// async function searchLocations(query) {
-//   const cleanedQuery = query.trim();
-
-//   if (cleanedQuery.length < 3) {
-//     return [];
-//   }
-
-//   const url = new URL("https://nominatim.openstreetmap.org/search");
-//   url.searchParams.set("q", cleanedQuery);
-//   url.searchParams.set("format", "jsonv2");
-//   url.searchParams.set("limit", "5");
-//   url.searchParams.set("countrycodes", "in");
-//   url.searchParams.set("addressdetails", "1");
-
-//   const response = await fetch(url, {
-//     headers: {
-//       "User-Agent": "HealTrackHackathon/1.0 (delivery-tracking-demo)",
-//       Accept: "application/json",
-//     },
-//     signal: AbortSignal.timeout(10000),
-//   });
-
-//   if (!response.ok) {
-//     throw new Error(`Location search failed with HTTP ${response.status}`);
-//   }
-
-//   const results = await response.json();
-
-//   return results
-//     .map((item) => ({
-//       name: item.display_name,
-//       latitude: Number(item.lat),
-//       longitude: Number(item.lon),
-//     }))
-//     .filter((item) =>
-//       validCoordinates(item.latitude, item.longitude)
-//     );
-// }
-
-// async function geocodeAddress(address) {
-//   const results = await searchLocations(address);
-
-//   if (!results.length) {
-//     throw new Error(
-//       `Location not found: "${address}". Try adding the area, city, or state.`
-//     );
-//   }
-
-//   return results[0];
-// }
-
-
-// // Get a road route from OSRM. Coordinates in OSRM URLs use longitude,latitude.
-
-// async function getRoadRoute(pickup, destination) {
-//   const route = await getRoadRouteWithHealing(
-//     {
-//       longitude: Number(pickup.longitude),
-//       latitude: Number(pickup.latitude),
-//     },
-//     {
-//       longitude: Number(destination.longitude),
-//       latitude: Number(destination.latitude),
-//     }
-//   );
-
-//   // Keep the existing frontend map payload lightweight.
-//   const allCoordinates = route.coordinates;
-//   const maxPoints = 40;
-//   const totalPoints = Math.min(maxPoints, allCoordinates.length);
-//   const coordinates = [];
-
-//   for (let i = 0; i < totalPoints; i++) {
-//     const index =
-//       totalPoints === 1
-//         ? 0
-//         : Math.round(
-//             (i * (allCoordinates.length - 1)) /
-//               (totalPoints - 1)
-//           );
-
-//     const point = allCoordinates[index];
-
-//     if (
-//       coordinates.length === 0 ||
-//       coordinates[coordinates.length - 1][0] !== point[0] ||
-//       coordinates[coordinates.length - 1][1] !== point[1]
-//     ) {
-//       coordinates.push(point);
-//     }
-//   }
-
-//   return {
-//     coordinates,
-//     distanceMeters: Math.round(route.distanceMeters),
-//     durationSeconds: Math.round(route.durationSeconds),
-//     source: route.source,
-//     degraded: route.degraded,
-//   };
-// }
-
-// //search
-// router.get("/locations/search", async (req, res) => {
-//   try {
-//     const query = String(req.query.q || "").trim();
-
-//     if (query.length < 3) {
-//       return res.json({ success: true, locations: [] });
-//     }
-
-//     const locations = await searchLocations(query);
-
-//     res.json({
-//       success: true,
-//       locations,
-//     });
-//   } catch (error) {
-//     console.error("Location search:", error.message);
-
-//     res.status(502).json({
-//       success: false,
-//       message: "Location search is temporarily unavailable. Please try again.",
-//     });
-//   }
-// });
-
-
-// function stopSimulation(orderId) {
-//   const simulation = simulations.get(orderId);
-
-//   if (simulation) {
-//     clearInterval(simulation.timer);
-//     simulations.delete(orderId);
-//   }
-// }
-
-// // Create order, geocode destination and calculate route.
-// router.post("/", async (req, res) => {
-//   try {
-//     const { customerName, deliveryAddress } = req.body;
-
-//     if (
-//       typeof customerName !== "string" ||
-//       !customerName.trim() ||
-//       typeof deliveryAddress !== "string" ||
-//       !deliveryAddress.trim()
-//     ) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Customer name and full delivery address are required",
-//       });
-//     }
-
-//     // Use a complete address for reliable geocoding.
-//     let destination;
-//     let route;
-
-//     try {
-     
-//       // destination = await geocodeAddress(deliveryAddress.trim());
-//      const { destinationLatitude, destinationLongitude } = req.body;
-
-// if (
-//   destinationLatitude !== undefined &&
-//   destinationLongitude !== undefined
-// ) {
-//   const latitude = Number(destinationLatitude);
-//   const longitude = Number(destinationLongitude);
-
-//   if (!validCoordinates(latitude, longitude)) {
-//     return res.status(400).json({
-//       success: false,
-//       message: "Selected destination coordinates are invalid",
-//     });
-//   }
-
-//   destination = {
-//     name: deliveryAddress.trim(),
-//     latitude,
-//     longitude,
-//   };
-// } else {
-//   destination = await geocodeAddress(deliveryAddress.trim());
-// }
-//       route = await getRoadRoute(PICKUP, destination);
-//     } catch (error) {
-//       return res.status(502).json({
-//         success: false,
-//         message: error.message,
-//         hint: "Try a specific address with city and state, for example: Ajmer Bus Stand, Ajmer, Rajasthan, India.",
-//       });
-//     }
-
-//     const order = await Order.create({
-//       orderNumber: `HT-${Date.now()}`,
-//       customerName: customerName.trim(),
-//       deliveryAddress: deliveryAddress.trim(),
-
-//       pickupLocation: PICKUP,
-//       destinationLocation: destination,
-
-//       location: {
-//         latitude: PICKUP.latitude,
-//         longitude: PICKUP.longitude,
-//         updatedAt: new Date(),
-//       },
-
-//       routeCoordinates: route.coordinates,
-//       status: "Placed",
-//     });
-
-//     res.status(201).json({
-//       success: true,
-//       message: "Order created and road route calculated",
-//       order,
-//       routeSummary: {
-//         distanceMeters: route.distanceMeters,
-//         distanceKm: Number((route.distanceMeters / 1000).toFixed(2)),
-//         estimatedDrivingMinutes: Math.ceil(route.durationSeconds / 60),
-//         routePoints: route.coordinates.length,
-//       },
-//     });
-//   } catch (error) {
-//     console.error("Create order:", error.message);
-//     res.status(500).json({
-//       success: false,
-//       message: "Could not create order",
-//     });
-//   }
-// });
-
-// // List orders.
-// router.get("/", async (req, res) => {
-//   try {
-//     const orders = await Order.find().sort({ createdAt: -1 });
-//     res.json({ success: true, count: orders.length, orders });
-//   } catch (error) {
-//     console.error("List orders:", error.message);
-//     res.status(500).json({
-//       success: false,
-//       message: "Could not fetch orders",
-//     });
-//   }
-// });
-
-// // Get live tracking details.
-// router.get("/tracking/:id", async (req, res) => {
-//   try {
-//     if (!validId(req.params.id)) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Invalid order ID",
-//       });
-//     }
-
-//     const order = await Order.findById(req.params.id);
-
-//     if (!order) {
-//       return res.status(404).json({
-//         success: false,
-//         message: "Order not found",
-//       });
-//     }
-
-//     const locationTime = new Date(order.location.updatedAt).getTime();
-
-//     res.json({
-//       success: true,
-//       orderNumber: order.orderNumber,
-//       customerName: order.customerName,
-//       deliveryAddress: order.deliveryAddress,
-//       status: order.status,
-
-//       pickupLocation: order.pickupLocation,
-//       destinationLocation: order.destinationLocation,
-//       location: order.location,
-
-//       routeCoordinates: order.routeCoordinates || [],
-//       routeProgress: order.routeProgress || 0,
-
-//       locationAgeSeconds: Number.isFinite(locationTime)
-//         ? Math.max(0, Math.floor((Date.now() - locationTime) / 1000))
-//         : null,
-
-//       simulationRunning: simulations.has(req.params.id),
-//     });
-//   } catch (error) {
-//     console.error("Get tracking:", error.message);
-//     res.status(500).json({
-//       success: false,
-//       message: "Could not fetch tracking",
-//     });
-//   }
-// });
-
-// // Manually update rider location.
-// router.patch("/:id/location", async (req, res) => {
-//   try {
-//     if (!validId(req.params.id)) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Invalid order ID",
-//       });
-//     }
-
-//     const { latitude, longitude } = req.body;
-
-//     if (!validCoordinates(latitude, longitude)) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Valid numeric latitude and longitude are required",
-//       });
-//     }
-
-//     const order = await Order.findById(req.params.id);
-
-//     if (!order) {
-//       return res.status(404).json({
-//         success: false,
-//         message: "Order not found",
-//       });
-//     }
-
-//     order.location.latitude = latitude;
-//     order.location.longitude = longitude;
-//     order.location.updatedAt = new Date();
-
-//     await order.save();
-
-//     res.json({
-//       success: true,
-//       message: "Location updated",
-//       location: order.location,
-//     });
-//   } catch (error) {
-//     console.error("Update location:", error.message);
-//     res.status(500).json({
-//       success: false,
-//       message: "Could not update location",
-//     });
-//   }
-// });
-
-// // Manually advance only one status at a time.
-// router.patch("/:id/status", async (req, res) => {
-//   try {
-//     if (!validId(req.params.id)) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Invalid order ID",
-//       });
-//     }
-
-//     const { status } = req.body;
-
-//     if (!statuses.includes(status)) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Invalid status",
-//         allowedStatuses: statuses,
-//       });
-//     }
-
-//     const order = await Order.findById(req.params.id);
-
-//     if (!order) {
-//       return res.status(404).json({
-//         success: false,
-//         message: "Order not found",
-//       });
-//     }
-
-//     const currentIndex = statuses.indexOf(order.status);
-//     const nextIndex = statuses.indexOf(status);
-
-//     if (nextIndex !== currentIndex + 1) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Move only to the next status in sequence",
-//         currentStatus: order.status,
-//         nextAllowedStatus: statuses[currentIndex + 1] || null,
-//       });
-//     }
-
-//     order.status = status;
-//     await order.save();
-
-//     res.json({
-//       success: true,
-//       message: "Order status updated",
-//       order,
-//     });
-//   } catch (error) {
-//     console.error("Update status:", error.message);
-//     res.status(500).json({
-//       success: false,
-//       message: "Could not update status",
-//     });
-//   }
-// });
-
-// // Start route-based simulation.
-// router.post("/:id/simulate/start", async (req, res) => {
-//   try {
-//     const orderId = req.params.id;
-
-//     if (!validId(orderId)) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Invalid order ID",
-//       });
-//     }
-
-//     const order = await Order.findById(orderId);
-
-//     if (!order) {
-//       return res.status(404).json({
-//         success: false,
-//         message: "Order not found",
-//       });
-//     }
-
-//     if (order.status === "Delivered") {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Order is already delivered",
-//       });
-//     }
-
-//     if (!order.routeCoordinates || order.routeCoordinates.length < 2) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "This order has no calculated road route. Create it again with a valid destination address.",
-//       });
-//     }
-
-//     if (simulations.has(orderId)) {
-//       return res.json({
-//         success: true,
-//         message: "Simulation is already running",
-//       });
-//     }
-
-//     // Start at the pickup point.
-//     order.location.latitude = order.pickupLocation.latitude;
-//     order.location.longitude = order.pickupLocation.longitude;
-//     order.location.updatedAt = new Date();
-//     order.routeProgress = 0;
-//     await order.save();
-
-//     let routeIndex = 0;
-
-//     const timer = setInterval(async () => {
-//       try {
-//         const currentOrder = await Order.findById(orderId);
-
-//         if (!currentOrder || currentOrder.status === "Delivered") {
-//           stopSimulation(orderId);
-//           return;
-//         }
-
-//         // Progress the order through the workflow automatically.
-//         const statusIndex = statuses.indexOf(currentOrder.status);
-//         const outForDeliveryIndex = statuses.indexOf("Out for Delivery");
-
-//         if (statusIndex < outForDeliveryIndex) {
-//           currentOrder.status = statuses[statusIndex + 1];
-//           await currentOrder.save();
-//           return;
-//         }
-
-//         // Advance along the actual calculated road geometry.
-//         const nextIndex = Math.min(
-//           routeIndex + 1,
-//           currentOrder.routeCoordinates.length - 1
-//         );
-
-//         routeIndex = nextIndex;
-
-//         const [longitude, latitude] =
-//           currentOrder.routeCoordinates[routeIndex];
-
-//         if (!validCoordinates(latitude, longitude)) {
-//           console.error("Invalid route coordinate; stopping simulation");
-//           stopSimulation(orderId);
-//           return;
-//         }
-
-//         currentOrder.location.latitude = latitude;
-//         currentOrder.location.longitude = longitude;
-//         currentOrder.location.updatedAt = new Date();
-//         currentOrder.routeProgress = routeIndex;
-
-//         const reachedDestination =
-//           routeIndex >= currentOrder.routeCoordinates.length - 1;
-
-//         if (reachedDestination) {
-//           currentOrder.location.latitude =
-//             currentOrder.destinationLocation.latitude;
-//           currentOrder.location.longitude =
-//             currentOrder.destinationLocation.longitude;
-//           currentOrder.status = "Delivered";
-//         }
-
-//         await currentOrder.save();
-
-//         if (reachedDestination) {
-//           stopSimulation(orderId);
-//           console.log(`Order ${currentOrder.orderNumber} delivered`);
-//         }
-//       } catch (error) {
-//         console.error("Simulation update failed:", error.message);
-//       }
-//     }, UPDATE_INTERVAL_MS);
-
-//     simulations.set(orderId, { timer });
-
-//     res.json({
-//       success: true,
-//       message: "Route-based rider simulation started",
-//       orderId,
-//       updateIntervalSeconds: UPDATE_INTERVAL_MS / 1000,
-//     });
-//   } catch (error) {
-//     console.error("Start simulation:", error.message);
-//     res.status(500).json({
-//       success: false,
-//       message: "Could not start simulation",
-//     });
-//   }
-// });
-
-// // Stop simulated movement.
-// router.post("/:id/simulate/stop", (req, res) => {
-//   if (!validId(req.params.id)) {
-//     return res.status(400).json({
-//       success: false,
-//       message: "Invalid order ID",
-//     });
-//   }
-
-//   stopSimulation(req.params.id);
-
-//   res.json({
-//     success: true,
-//     message: "Simulation stopped",
-//   });
-// });
-
-// // Get one order by ID.
-// router.get("/:id", async (req, res) => {
-//   try {
-//     if (!validId(req.params.id)) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Invalid order ID",
-//       });
-//     }
-
-//     const order = await Order.findById(req.params.id);
-
-//     if (!order) {
-//       return res.status(404).json({
-//         success: false,
-//         message: "Order not found",
-//       });
-//     }
-
-//     res.json({ success: true, order });
-//   } catch (error) {
-//     console.error("Get order:", error.message);
-//     res.status(500).json({
-//       success: false,
-//       message: "Could not fetch order",
-//     });
-//   }
-// });
-
-// module.exports = router;
-
 const express = require("express");
 const mongoose = require("mongoose");
 const Order = require("../models/Order");
+const Incident = require("../models/Incident");
+const authMiddleware = require("../middleware/authMiddleware");
+const adminMiddleware = require("../middleware/adminMiddleware");
 const { getRoadRouteWithHealing } = require("../services/osrmService");
 const sim = require("../services/riderSimulation");
 const tracking = require("../services/trackingHealer");
@@ -648,6 +26,14 @@ const PICKUP = {
 
 const MAX_ROUTE_POINTS = 40;
 
+const SERVICE_HUBS = [
+  { name: "Ajmer", latitude: 26.4499, longitude: 74.6399, radiusKm: 15 },
+  { name: "Pushkar", latitude: 26.4897, longitude: 74.5511, radiusKm: 7 },
+];
+
+// All order routes require authentication.
+router.use(authMiddleware);
+
 function validId(id) {
   return mongoose.isValidObjectId(id);
 }
@@ -663,6 +49,33 @@ function validCoordinates(latitude, longitude) {
   );
 }
 
+function distanceKm(a, b) {
+  const radians = (value) => (value * Math.PI) / 180;
+  const dLat = radians(b.latitude - a.latitude);
+  const dLon = radians(b.longitude - a.longitude);
+  const lat1 = radians(a.latitude);
+  const lat2 = radians(b.latitude);
+
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) *
+      Math.cos(lat2) *
+      Math.sin(dLon / 2) ** 2;
+
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+function isInsideServiceArea(point) {
+  return SERVICE_HUBS.some(
+    (hub) => distanceKm(hub, point) <= hub.radiusKm
+  );
+}
+
+function calculateDeliveryFee(distanceMeters) {
+  const km = Math.max(0, distanceMeters / 1000);
+  return Math.round(49 + Math.max(0, km - 5) * 8);
+}
+
 function getRouteReliability(route) {
   return {
     source: route.source || "unknown",
@@ -674,13 +87,15 @@ function getRouteReliability(route) {
 }
 
 function getStoredReliability(order) {
-  return order.routeReliability || {
-    source: "unknown",
-    degraded: false,
-    attempts: 0,
-    recoveryTimeMs: 0,
-    lastCheckedAt: null,
-  };
+  return (
+    order.routeReliability || {
+      source: "unknown",
+      degraded: false,
+      attempts: 0,
+      recoveryTimeMs: 0,
+      lastCheckedAt: null,
+    }
+  );
 }
 
 function sampleCoordinates(allCoordinates) {
@@ -706,7 +121,11 @@ function sampleCoordinates(allCoordinates) {
       throw new Error("Routing service returned an invalid coordinate");
     }
 
-    const normalizedPoint = [Number(point[0]), Number(point[1])];
+    const normalizedPoint = [
+      Number(point[0]),
+      Number(point[1]),
+    ];
+
     const previous = coordinates[coordinates.length - 1];
 
     if (
@@ -725,19 +144,44 @@ function sampleCoordinates(allCoordinates) {
   return coordinates;
 }
 
-// Search for delivery locations using OpenStreetMap Nominatim.
+function isOwnerOrAdmin(order, req) {
+  if (req.user.role === "admin") return true;
+
+  return (
+    order.userId &&
+    order.userId.toString() === req.user.userId
+  );
+}
+
+async function findAccessibleOrder(id, req) {
+  if (!validId(id)) return null;
+
+  const order = await Order.findById(id);
+
+  if (!order || !isOwnerOrAdmin(order, req)) {
+    return null;
+  }
+
+  return order;
+}
+
+// Location search using OpenStreetMap Nominatim.
 async function searchLocations(query) {
   const cleanedQuery = String(query || "").trim();
 
-  if (cleanedQuery.length < 3) {
-    return [];
-  }
+  if (cleanedQuery.length < 3) return [];
 
   const url = new URL("https://nominatim.openstreetmap.org/search");
-  url.searchParams.set("q", cleanedQuery);
+
+  url.searchParams.set(
+    "q",
+    `${cleanedQuery}, Ajmer, Rajasthan, India`
+  );
   url.searchParams.set("format", "jsonv2");
-  url.searchParams.set("limit", "5");
+  url.searchParams.set("limit", "10");
   url.searchParams.set("countrycodes", "in");
+  url.searchParams.set("viewbox", "74.45,26.56,74.78,26.35");
+  url.searchParams.set("bounded", "1");
   url.searchParams.set("addressdetails", "1");
 
   const response = await fetch(url, {
@@ -760,8 +204,10 @@ async function searchLocations(query) {
       latitude: Number(item.lat),
       longitude: Number(item.lon),
     }))
-    .filter((item) =>
-      validCoordinates(item.latitude, item.longitude)
+    .filter(
+      (item) =>
+        validCoordinates(item.latitude, item.longitude) &&
+        isInsideServiceArea(item)
     );
 }
 
@@ -780,7 +226,6 @@ async function geocodeAddress(address) {
   return results[0];
 }
 
-// Fetch a live road route or a cached fallback from the self-healing service.
 async function getRoadRoute(pickup, destination) {
   const route = await getRoadRouteWithHealing(
     {
@@ -817,16 +262,13 @@ async function getRoadRoute(pickup, destination) {
   };
 }
 
-// Search delivery locations.
+// Search locations.
 router.get("/locations/search", async (req, res) => {
   try {
     const query = String(req.query.q || "").trim();
 
     if (query.length < 3) {
-      return res.json({
-        success: true,
-        locations: [],
-      });
+      return res.json({ success: true, locations: [] });
     }
 
     const locations = await searchLocations(query);
@@ -840,32 +282,43 @@ router.get("/locations/search", async (req, res) => {
 
     return res.status(502).json({
       success: false,
-      message: "Location search is temporarily unavailable. Please try again.",
+      message: "Location search is temporarily unavailable.",
     });
   }
 });
 
-// Create an order and calculate its road route.
+// Create order.
 router.post("/", async (req, res) => {
   try {
-    const { customerName, deliveryAddress } = req.body || {};
+    const {
+      customerName,
+      customerPhone,
+      deliveryAddress,
+      deliveryType,
+      destinationLatitude,
+      destinationLongitude,
+    } = req.body || {};
+
+    const finalCustomerName =
+      String(req.user.name || customerName || "").trim();
 
     if (
-      typeof customerName !== "string" ||
-      !customerName.trim() ||
+      !finalCustomerName ||
       typeof deliveryAddress !== "string" ||
-      !deliveryAddress.trim()
+      !deliveryAddress.trim() ||
+      typeof customerPhone !== "string" ||
+      !/^[6-9]\d{9}$/.test(customerPhone.trim()) ||
+      typeof deliveryType !== "string" ||
+      !deliveryType.trim()
     ) {
       return res.status(400).json({
         success: false,
-        message: "Customer name and full delivery address are required",
+        message:
+          "Valid customer name, 10-digit mobile number, delivery address and delivery type are required.",
       });
     }
 
-    const { destinationLatitude, destinationLongitude } = req.body;
-
     let destination;
-    let route;
 
     try {
       const hasLatitude = destinationLatitude !== undefined;
@@ -874,7 +327,7 @@ router.post("/", async (req, res) => {
       if (hasLatitude !== hasLongitude) {
         return res.status(400).json({
           success: false,
-          message: "Both destination latitude and longitude are required",
+          message: "Both destination coordinates are required.",
         });
       }
 
@@ -891,7 +344,7 @@ router.post("/", async (req, res) => {
         ) {
           return res.status(400).json({
             success: false,
-            message: "Selected destination coordinates are invalid",
+            message: "Selected destination coordinates are invalid.",
           });
         }
 
@@ -904,58 +357,98 @@ router.post("/", async (req, res) => {
         destination = await geocodeAddress(deliveryAddress.trim());
       }
 
-      route = await getRoadRoute(PICKUP, destination);
+      if (!isInsideServiceArea(destination)) {
+        const error = new Error(
+          "This address is outside the HealTrack Ajmer–Pushkar service area."
+        );
+
+        error.statusCode = 400;
+        throw error;
+      }
+
+      const route = await getRoadRoute(PICKUP, destination);
+
+      const subtotal = 0;
+      const deliveryFee = calculateDeliveryFee(route.distanceMeters);
+      const totalAmount = subtotal + deliveryFee;
+
+      const orderId = new mongoose.Types.ObjectId();
+
+      const order = await Order.create({
+        _id: orderId,
+        userId: req.user.userId,
+        orderNumber: `HT-${orderId.toString()}`,
+        customerName: finalCustomerName,
+        customerPhone: customerPhone.trim(),
+        deliveryAddress: deliveryAddress.trim(),
+        deliveryType: deliveryType.trim(),
+
+        subtotal,
+        deliveryFee,
+        totalAmount,
+        distanceKm: Number(
+          (route.distanceMeters / 1000).toFixed(2)
+        ),
+        estimatedDeliveryMinutes: Math.ceil(
+          route.durationSeconds / 60
+        ),
+
+        paymentMethod: null,
+        paymentStatus: "Pending",
+        paidAt: null,
+
+        pickupLocation: PICKUP,
+        destinationLocation: destination,
+
+        location: {
+          latitude: PICKUP.latitude,
+          longitude: PICKUP.longitude,
+          updatedAt: new Date(),
+        },
+
+        routeCoordinates: route.coordinates,
+        routeProgress: 0,
+        routeReliability: getRouteReliability(route),
+        status: "Placed",
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: "Order created successfully",
+        order,
+        routeSummary: {
+          distanceMeters: route.distanceMeters,
+          distanceKm: Number(
+            (route.distanceMeters / 1000).toFixed(2)
+          ),
+          estimatedDrivingMinutes: Math.ceil(
+            route.durationSeconds / 60
+          ),
+          routePoints: route.coordinates.length,
+          source: route.source,
+          degraded: route.degraded,
+          attempts: route.attempts,
+          recoveryTimeMs: route.recoveryTimeMs,
+          message: route.message,
+          circuit: route.circuit,
+        },
+      });
     } catch (error) {
       console.error("Create order routing:", error.message);
 
       return res.status(error.statusCode || 502).json({
         success: false,
-        message: error.message || "Unable to calculate a delivery route",
+        message: error.message || "Unable to calculate delivery route",
         hint:
           error.statusCode === 400
             ? "Check the delivery address or selected map coordinates."
-            : "Routing may be unavailable. Try again after the service recovers.",
+            : "Routing may be unavailable. Please try again.",
         reliability: error.reliability || null,
         attempts: error.attempts || 0,
       });
     }
-
-    const order = await Order.create({
-      orderNumber: `HT-${new mongoose.Types.ObjectId().toString()}`,
-      customerName: customerName.trim(),
-      deliveryAddress: deliveryAddress.trim(),
-      pickupLocation: PICKUP,
-      destinationLocation: destination,
-      location: {
-        latitude: PICKUP.latitude,
-        longitude: PICKUP.longitude,
-        updatedAt: new Date(),
-      },
-      routeCoordinates: route.coordinates,
-      routeProgress: 0,
-      routeReliability: getRouteReliability(route),
-      status: "Placed",
-    });
-
-    return res.status(201).json({
-      success: true,
-      message: "Order created and road route calculated",
-      order,
-      routeSummary: {
-        distanceMeters: route.distanceMeters,
-        distanceKm: Number((route.distanceMeters / 1000).toFixed(2)),
-        estimatedDrivingMinutes: Math.ceil(route.durationSeconds / 60),
-        routePoints: route.coordinates.length,
-        source: route.source,
-        degraded: route.degraded,
-        attempts: route.attempts,
-        recoveryTimeMs: route.recoveryTimeMs,
-        message: route.message,
-        circuit: route.circuit,
-      },
-    });
   } catch (error) {
-    console.error("Create order:", error.message);
+    console.error("Create order:", error);
 
     return res.status(500).json({
       success: false,
@@ -964,10 +457,143 @@ router.post("/", async (req, res) => {
   }
 });
 
-// List orders.
+// Payment / Cash on Delivery.
+// Once the order becomes eligible for delivery, start the rider automatically.
+router.post("/:id/payment", async (req, res) => {
+  try {
+    if (!validId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order ID",
+      });
+    }
+
+    const { paymentMethod } = req.body || {};
+
+    const allowedMethods = [
+      "UPI",
+      "Card",
+      "Cash on Delivery",
+    ];
+
+    if (!allowedMethods.includes(paymentMethod)) {
+      return res.status(400).json({
+        success: false,
+        message: "Select a valid payment method",
+        allowedMethods,
+      });
+    }
+
+    const order = await findAccessibleOrder(req.params.id, req);
+
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: "Order not found",
+      });
+    }
+
+    if (order.status === "Delivered") {
+      return res.status(400).json({
+        success: false,
+        message: "This order has already been delivered",
+      });
+    }
+
+    const alreadyPaid = order.paymentStatus === "Paid";
+
+    // Do not allow a customer to change an already completed payment.
+    if (alreadyPaid && order.paymentMethod !== paymentMethod) {
+      return res.status(409).json({
+        success: false,
+        message: "This order has already been paid using another method",
+      });
+    }
+
+    // Remember whether this order was already eligible for delivery.
+    // This prevents a retry from resetting an already-moving rider.
+    const wasAlreadyEligible =
+      alreadyPaid ||
+      order.paymentMethod === "Cash on Delivery";
+
+    if (!alreadyPaid) {
+      order.paymentMethod = paymentMethod;
+
+      if (paymentMethod === "Cash on Delivery") {
+        order.paymentStatus = "Pending";
+        order.paidAt = null;
+      } else {
+        order.paymentStatus = "Paid";
+        order.paidAt = new Date();
+      }
+
+      await order.save();
+    }
+
+    // Start the rider automatically after payment or COD selection.
+    let deliveryStart = {
+      simulationStarted: false,
+      alreadyRunning: false,
+      message: "",
+    };
+
+    try {
+      const result = await sim.startSimulation(order._id, {
+        reset: !wasAlreadyEligible,
+      });
+
+      deliveryStart = {
+        simulationStarted: Boolean(result.started),
+        alreadyRunning: Boolean(result.alreadyRunning),
+        message: result.alreadyRunning
+          ? "Rider simulation is already running"
+          : "Rider simulation started successfully",
+      };
+
+      console.log(
+        `Automatic rider start for ${order.orderNumber}:`,
+        deliveryStart.message
+      );
+    } catch (simulationError) {
+      // Payment remains saved even if the rider service fails.
+      console.error(
+        `Automatic rider start failed for ${order.orderNumber}:`,
+        simulationError.message
+      );
+
+      deliveryStart.message = simulationError.message;
+    }
+
+    // Return the latest database state, including simulationActive.
+    const updatedOrder = await Order.findById(order._id);
+
+    return res.status(200).json({
+      success: true,
+      message:
+        paymentMethod === "Cash on Delivery"
+          ? "Cash on Delivery selected"
+          : "Demo payment successful",
+      order: updatedOrder || order,
+      demoPayment: true,
+      deliveryStart,
+    });
+  } catch (error) {
+    console.error("Demo payment:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not update payment status",
+    });
+  }
+});
 router.get("/", async (req, res) => {
   try {
-    const orders = await Order.find().sort({ createdAt: -1 });
+    const filter =
+      req.user.role === "admin"
+        ? {}
+        : { userId: req.user.userId };
+
+    const orders = await Order.find(filter).sort({ createdAt: -1 });
 
     return res.json({
       success: true,
@@ -984,7 +610,7 @@ router.get("/", async (req, res) => {
   }
 });
 
-// Get live tracking details.
+// Live tracking: owner or admin only.
 router.get("/tracking/:id", async (req, res) => {
   try {
     if (!validId(req.params.id)) {
@@ -994,7 +620,7 @@ router.get("/tracking/:id", async (req, res) => {
       });
     }
 
-    const order = await Order.findById(req.params.id);
+    const order = await findAccessibleOrder(req.params.id, req);
 
     if (!order) {
       return res.status(404).json({
@@ -1003,26 +629,207 @@ router.get("/tracking/:id", async (req, res) => {
       });
     }
 
-    const locationTime = new Date(order.location.updatedAt).getTime();
+    const locationTime = order.location?.updatedAt
+      ? new Date(order.location.updatedAt).getTime()
+      : null;
+
     const trackingState = await tracking.getTrackingState(order);
+
+    // Only expose customer-safe lifecycle information for this exact order.
+    // Diagnosis evidence, admin notes, and internal recovery details stay private.
+    const activeIncidentStatuses = [
+      "detected",
+      "diagnosing",
+      "awaiting_approval",
+      "approved",
+      "recovering",
+      "verifying",
+      "degraded",
+      "failed",
+    ];
+
+    const customerIncidentStatuses = [
+      ...activeIncidentStatuses,
+      "recovered",
+    ];
+
+    // Keep verified recoveries in the customer event history for context,
+    // but never treat them as active notifications.
+    const customerIncidents = await Incident.find({
+      $and: [
+        {
+          status: { $in: customerIncidentStatuses },
+          $or: [
+            { status: { $ne: "recovered" } },
+            {
+              status: "recovered",
+              recoveredAt: {
+                $gte: new Date(Date.now() - 24 * 60 * 60 * 1000),
+              },
+              "verification.passed": true,
+            },
+          ],
+        },
+        {
+          $or: [
+            { orderId: order._id },
+            { customerVisible: true, customerScope: "global" },
+          ],
+        },
+      ],
+    })
+      .sort({ detectedAt: -1 })
+      .limit(15)
+      .select(
+        "_id incidentType service status detectedAt recoveredAt verification.passed customerScope scenario"
+      )
+      .lean();
+
+    const customerMessageFor = (incident) => {
+      switch (incident.incidentType) {
+        case "rider_tracking_stale":
+          return incident.status === "recovered"
+            ? "Rider live tracking has been restored and verified."
+            : "Rider live location is temporarily delayed. We are monitoring the delivery; the last confirmed location is preserved.";
+
+        case "invalid_tracking_data":
+          return "An invalid rider location update was rejected. Your last confirmed location remains safe.";
+
+        case "external_route_service_failure":
+          return incident.status === "recovered"
+            ? "Route service has been restored and verified."
+            : "The route service is temporarily degraded. Delivery progress is being monitored.";
+
+        case "database_operation_failure":
+          return incident.status === "recovered"
+            ? "A platform database service check has passed and the issue is verified as resolved."
+            : "A platform database service issue is being checked. Your order remains under monitoring.";
+
+        case "api_process_crash":
+        case "process_crash":
+          return incident.status === "recovered"
+            ? "The delivery platform API has restarted and passed its health checks."
+            : "The delivery platform is recovering from a service interruption. Your order is being monitored.";
+
+        default:
+          return incident.status === "recovered"
+            ? "A delivery service issue has been resolved and verified."
+            : "A delivery service issue is being investigated.";
+      }
+    };
+
+    const customerEvents = customerIncidents.map((incident) => ({
+      incidentId: String(incident._id),
+      type: incident.incidentType,
+      status: incident.status,
+      message: customerMessageFor(incident),
+      detectedAt: incident.detectedAt,
+      recoveredAt:
+        incident.status === "recovered" ? incident.recoveredAt : null,
+      verified:
+        incident.status === "recovered" &&
+        incident.verification?.passed === true,
+      customerScope: incident.customerScope || "order",
+    }));
+
+    const activeCustomerEvent =
+      customerEvents.find((event) =>
+        activeIncidentStatuses.includes(event.status)
+      ) || null;
+
+    // const latestVerifiedRecovery =
+    //   customerEvents.find(
+    //     (event) => event.status === "recovered" && event.verified
+    //   ) || null;
+
+    const activeGlobalNotice =
+      customerEvents.find(
+        (event) =>
+          event.customerScope === "global" &&
+          activeIncidentStatuses.includes(event.status)
+      ) || null;
+
+    // A recovered incident must not be sent as the active system notice.
+    const latestGlobalNotice = activeGlobalNotice;
+
+    const routeLength = order.routeCoordinates?.length || 0;
+    const progress = Math.min(
+      order.routeProgress || 0,
+      Math.max(0, routeLength - 1)
+    );
+
+    const remainingEtaMinutes =
+      routeLength > 1
+        ? Math.max(
+            0,
+            Math.ceil(
+              (order.estimatedDeliveryMinutes || 0) *
+                (routeLength - 1 - progress) /
+                (routeLength - 1)
+            )
+          )
+        : order.estimatedDeliveryMinutes;
 
     return res.json({
       success: true,
-      orderNumber: order.orderNumber,
-      customerName: order.customerName,
-      deliveryAddress: order.deliveryAddress,
-      status: order.status,
-      pickupLocation: order.pickupLocation,
-      destinationLocation: order.destinationLocation,
-      location: order.location,
-      routeCoordinates: order.routeCoordinates || [],
-      routeProgress: order.routeProgress || 0,
-      routeReliability: getStoredReliability(order),
-      locationAgeSeconds: Number.isFinite(locationTime)
-        ? Math.max(0, Math.floor((Date.now() - locationTime) / 1000))
-        : null,
-      simulationRunning: sim.isRunning(req.params.id),
-      tracking: trackingState,
+      order: {
+        _id: order._id,
+        orderNumber: order.orderNumber,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        deliveryAddress: order.deliveryAddress,
+        deliveryType: order.deliveryType,
+        subtotal: order.subtotal,
+        deliveryFee: order.deliveryFee,
+        totalAmount: order.totalAmount,
+        distanceKm: order.distanceKm,
+        estimatedDeliveryMinutes: order.estimatedDeliveryMinutes,
+        remainingEtaMinutes,
+        paymentMethod: order.paymentMethod,
+        paymentStatus: order.paymentStatus,
+        paidAt: order.paidAt,
+        status: order.status,
+        pickupLocation: order.pickupLocation,
+        destinationLocation: order.destinationLocation,
+        location: order.location,
+        routeCoordinates: order.routeCoordinates || [],
+        routeProgress: order.routeProgress || 0,
+        routeReliability: getStoredReliability(order),
+        locationAgeSeconds:
+          locationTime !== null && Number.isFinite(locationTime)
+            ? Math.max(
+                0,
+                Math.floor((Date.now() - locationTime) / 1000)
+              )
+            : null,
+        simulationRunning: sim.isRunning(req.params.id),
+        tracking: trackingState,
+        systemNotice: latestGlobalNotice
+          ? {
+              incidentId: latestGlobalNotice.incidentId,
+              status: latestGlobalNotice.status,
+              message: latestGlobalNotice.message,
+              detectedAt: latestGlobalNotice.detectedAt,
+            }
+          : null,
+        // customerImpact: {
+        //   state:
+        //     activeCustomerEvent || activeGlobalNotice
+        //       ? "affected"
+        //       : "normal",
+        //   activeIncident: activeCustomerEvent,
+        //   latestVerifiedRecovery,
+        //   events: customerEvents,
+        // },
+        customerImpact: {
+  state:
+    activeCustomerEvent || activeGlobalNotice
+      ? "affected"
+      : "normal",
+  activeIncident: activeCustomerEvent,
+  events: customerEvents,
+},
+      },
     });
   } catch (error) {
     console.error("Get tracking:", error.message);
@@ -1034,171 +841,237 @@ router.get("/tracking/:id", async (req, res) => {
   }
 });
 
-// Manually update rider location.
-router.patch("/:id/location", async (req, res) => {
-  try {
-    if (!validId(req.params.id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid order ID",
-      });
-    }
+// Admin-only manual rider location update.
+router.patch(
+  "/:id/location",
+  adminMiddleware,
+  async (req, res) => {
+    try {
+      if (!validId(req.params.id)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid order ID",
+        });
+      }
 
-    const order = await tracking.applyLocationUpdate(req.params.id, req.body);
+      const order = await tracking.applyLocationUpdate(
+        req.params.id,
+        req.body
+      );
 
-    return res.json({
-      success: true,
-      message: "Location updated",
-      location: order.location,
-    });
-  } catch (error) {
-    if (error.statusCode) {
-      return res.status(error.statusCode).json({
-        success: false,
-        message: error.message,
-        incidentId: error.incidentId || null,
-      });
-    }
-
-    console.error("Update location:", error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Could not update location",
-    });
-  }
-});
-
-// Advance one delivery status at a time.
-router.patch("/:id/status", async (req, res) => {
-  try {
-    if (!validId(req.params.id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid order ID",
-      });
-    }
-
-    const { status } = req.body || {};
-
-    if (!statuses.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid status",
-        allowedStatuses: statuses,
-      });
-    }
-
-    const order = await Order.findById(req.params.id);
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: "Order not found",
-      });
-    }
-
-    const currentIndex = statuses.indexOf(order.status);
-    const nextIndex = statuses.indexOf(status);
-
-    if (nextIndex !== currentIndex + 1) {
-      return res.status(400).json({
-        success: false,
-        message: "Move only to the next status in sequence",
-        currentStatus: order.status,
-        nextAllowedStatus: statuses[currentIndex + 1] || null,
-      });
-    }
-
-    order.status = status;
-    await order.save();
-
-    return res.json({
-      success: true,
-      message: "Order status updated",
-      order,
-    });
-  } catch (error) {
-    console.error("Update status:", error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Could not update status",
-    });
-  }
-});
-
-// Start route-based rider simulation.
-router.post("/:id/simulate/start", async (req, res) => {
-  try {
-    const orderId = req.params.id;
-
-    if (!validId(orderId)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid order ID",
-      });
-    }
-
-    const result = await sim.startSimulation(orderId, { reset: true });
-
-    if (result.alreadyRunning) {
       return res.json({
         success: true,
-        message: "Simulation is already running",
+        message: "Location updated",
+        location: order.location,
       });
-    }
+    } catch (error) {
+      if (error.statusCode) {
+        return res.status(error.statusCode).json({
+          success: false,
+          message: error.message,
+          incidentId: error.incidentId || null,
+        });
+      }
 
-    return res.json({
-      success: true,
-      message: "Route-based rider simulation started",
-      orderId,
-      updateIntervalSeconds: sim.UPDATE_INTERVAL_MS / 1000,
-    });
-  } catch (error) {
-    if (error.statusCode) {
-      return res.status(error.statusCode).json({
+      console.error("Update location:", error.message);
+
+      return res.status(500).json({
         success: false,
-        message: error.message,
+        message: "Could not update location",
+      });
+    }
+  }
+);
+// Admin-only delivery status update.
+router.patch(
+  "/:id/status",
+  adminMiddleware,
+  async (req, res) => {
+    try {
+      if (!validId(req.params.id)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid order ID",
+        });
+      }
+
+      const { status } = req.body || {};
+
+      if (!statuses.includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid status",
+          allowedStatuses: statuses,
+        });
+      }
+
+      const order = await Order.findById(req.params.id);
+
+      if (!order) {
+        return res.status(404).json({
+          success: false,
+          message: "Order not found",
+        });
+      }
+
+      const currentIndex = statuses.indexOf(order.status);
+      const nextIndex = statuses.indexOf(status);
+
+      if (nextIndex !== currentIndex + 1) {
+        return res.status(400).json({
+          success: false,
+          message: "Move only to the next status in sequence",
+          currentStatus: order.status,
+          nextAllowedStatus: statuses[currentIndex + 1] || null,
+        });
+      }
+
+      if (
+        status === "Out for Delivery" &&
+        order.paymentStatus !== "Paid" &&
+        order.paymentMethod !== "Cash on Delivery"
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Payment must be completed or Cash on Delivery selected before dispatch.",
+        });
+      }
+
+      order.status = status;
+      await order.save();
+
+      return res.json({
+        success: true,
+        message: "Order status updated",
+        order,
+      });
+    } catch (error) {
+      console.error("Update status:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Could not update status",
+      });
+    }
+  }
+);
+
+// Admin-only rider simulation start.
+router.post(
+  "/:id/simulate/start",
+  adminMiddleware,
+  async (req, res) => {
+    try {
+      const orderId = req.params.id;
+
+      if (!validId(orderId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid order ID",
+        });
+      }
+
+      const order = await Order.findById(orderId);
+
+      if (!order) {
+        return res.status(404).json({
+          success: false,
+          message: "Order not found",
+        });
+      }
+
+      const codSelected =
+        order.paymentMethod === "Cash on Delivery";
+
+      if (order.paymentStatus !== "Paid" && !codSelected) {
+        return res.status(400).json({
+          success: false,
+          message: "Complete payment or select Cash on Delivery before starting delivery.",
+        });
+      }
+
+      if (order.status === "Delivered") {
+        return res.status(400).json({
+          success: false,
+          message: "This order has already been delivered.",
+        });
+      }
+
+      const result = await sim.startSimulation(orderId, {
+        reset: true,
+      });
+
+      if (result.alreadyRunning) {
+        return res.json({
+          success: true,
+          message: "Simulation is already running",
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: "Route-based rider simulation started",
+        orderId,
+        updateIntervalSeconds: sim.UPDATE_INTERVAL_MS / 1000,
+      });
+    } catch (error) {
+      if (error.statusCode) {
+        return res.status(error.statusCode).json({
+          success: false,
+          message: error.message,
+        });
+      }
+
+      console.error("Start simulation:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Could not start simulation",
+      });
+    }
+  }
+);
+
+// Admin-only simulation stop.
+router.post(
+  "/:id/simulate/stop",
+  adminMiddleware,
+  async (req, res) => {
+    if (!validId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order ID",
       });
     }
 
-    console.error("Start simulation:", error.message);
+    try {
+      const order = await Order.findById(req.params.id);
 
-    return res.status(500).json({
-      success: false,
-      message: "Could not start simulation",
-    });
+      if (!order) {
+        return res.status(404).json({
+          success: false,
+          message: "Order not found",
+        });
+      }
+
+      await sim.stopSimulation(req.params.id);
+
+      return res.json({
+        success: true,
+        message: "Simulation stopped",
+      });
+    } catch (error) {
+      console.error("Stop simulation:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Could not stop simulation",
+      });
+    }
   }
-});
+);
 
-// Stop simulated movement.
-router.post("/:id/simulate/stop", async (req, res) => {
-  if (!validId(req.params.id)) {
-    return res.status(400).json({
-      success: false,
-      message: "Invalid order ID",
-    });
-  }
-
-  try {
-    await sim.stopSimulation(req.params.id);
-
-    return res.json({
-      success: true,
-      message: "Simulation stopped",
-    });
-  } catch (error) {
-    console.error("Stop simulation:", error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Could not stop simulation",
-    });
-  }
-});
-
-// Get one order by ID.
+// Get one order: owner or admin.
 router.get("/:id", async (req, res) => {
   try {
     if (!validId(req.params.id)) {
@@ -1208,7 +1081,7 @@ router.get("/:id", async (req, res) => {
       });
     }
 
-    const order = await Order.findById(req.params.id);
+    const order = await findAccessibleOrder(req.params.id, req);
 
     if (!order) {
       return res.status(404).json({
@@ -1232,110 +1105,3 @@ router.get("/:id", async (req, res) => {
 });
 
 module.exports = router;
-
-
-// remaing work
-// router.post("/:id/simulate/start", async (req, res) => {
-//   try {
-//     const orderId = req.params.id;
-
-//     if (!validId(orderId)) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Invalid order ID",
-//       });
-//     }
-
-//     const result = await sim.startSimulation(orderId, { reset: true });
-
-//     if (result.alreadyRunning) {
-//       return res.json({
-//         success: true,
-//         message: "Simulation is already running",
-//       });
-//     }
-
-//     return res.json({
-//       success: true,
-//       message: "Route-based rider simulation started",
-//       orderId,
-//       updateIntervalSeconds: sim.UPDATE_INTERVAL_MS / 1000,
-//     });
-//   } catch (error) {
-//     if (error.statusCode) {
-//       return res.status(error.statusCode).json({
-//         success: false,
-//         message: error.message,
-//       });
-//     }
-
-//     console.error("Start simulation:", error.message);
-
-//     return res.status(500).json({
-//       success: false,
-//       message: "Could not start simulation",
-//     });
-//   }
-// });
-
-// // Stop simulated movement.
-// router.post("/:id/simulate/stop", async (req, res) => {
-//   if (!validId(req.params.id)) {
-//     return res.status(400).json({
-//       success: false,
-//       message: "Invalid order ID",
-//     });
-//   }
-
-//   try {
-//     await sim.stopSimulation(req.params.id);
-
-//     return res.json({
-//       success: true,
-//       message: "Simulation stopped",
-//     });
-//   } catch (error) {
-//     console.error("Stop simulation:", error.message);
-
-//     return res.status(500).json({
-//       success: false,
-//       message: "Could not stop simulation",
-//     });
-//   }
-// });
-
-// // Get one order by ID.
-// router.get("/:id", async (req, res) => {
-//   try {
-//     if (!validId(req.params.id)) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Invalid order ID",
-//       });
-//     }
-
-//     const order = await Order.findById(req.params.id);
-
-//     if (!order) {
-//       return res.status(404).json({
-//         success: false,
-//         message: "Order not found",
-//       });
-//     }
-
-//     return res.json({
-//       success: true,
-//       order,
-//     });
-//   } catch (error) {
-//     console.error("Get order:", error.message);
-
-//     return res.status(500).json({
-//       success: false,
-//       message: "Could not fetch order",
-//     });
-//   }
-// });
-
-// module.exports = router;
-

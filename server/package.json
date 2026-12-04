@@ -6,21 +6,25 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
+    "seed:admin": "node scripts/seed-admin.js",
     "pm2:start": "pm2 start ecosystem.config.js",
     "pm2:stop": "pm2 delete healtrack-api",
     "pm2:logs": "pm2 logs healtrack-api --lines 50",
     "pm2:status": "pm2 status",
     "test:smoke": "node scripts/smoke-test.js",
-    "demo:reset": "node scripts/reset-demo-data.js"
+    "demo:reset": "node scripts/reset-demo-data.js",
+    "test:pm2-crash": "node scripts/pm2-crash-test.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dotenv": "^18.0.7",
     "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.11.2"
   },
   "devDependencies": {

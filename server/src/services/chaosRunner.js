@@ -12,6 +12,7 @@ const {
   configureRoutingChaos,
   getCircuitStatus,
   getRoadRouteWithHealing,
+  getCachedRouteForTest,
   makeCacheKey,
 } = require("./osrmService");
 
@@ -30,8 +31,8 @@ const SCENARIOS = {
     id: "rider_tracking",
     name: "Rider tracking failure",
     description:
-      "Stops location updates for one order. 'stuck_worker' stalls the current tracking worker; 'device_offline' makes every location write fail for a bounded time.",
-    risk: "Low — affects only the selected order's simulated rider for at most 30s.",
+      "Stops location updates for one order. The injected fault remains until authorized manual recovery clears it.",
+    risk: "Low — affects only the selected order's simulated rider until authorized manual recovery.",
     requiresOrder: "running",
     params: {
       mode: { type: "enum", values: ["stuck_worker", "device_offline"], default: "stuck_worker" },
@@ -51,7 +52,7 @@ const SCENARIOS = {
       durationMs: { type: "number", min: 3000, max: 20000, default: 5000 },
     },
     expected:
-      "3 retries fail, circuit OPENs, cached route served (DEGRADED), then a half-open probe after cooldown returns a live route and the same incident becomes RECOVERED.",
+      "OSRM failure is detected and cached fallback is exercised; the incident waits for authorized admin approval and manual recovery.",
   },
   db_failure: {
     id: "db_failure",
@@ -64,7 +65,7 @@ const SCENARIOS = {
       failCount: { type: "number", min: 1, max: 5, default: 2 },
     },
     expected:
-      "Safe retry with backoff (max 4 attempts). RECOVERED only after a read-after-write check; FAILED if every attempt fails.",
+      "A test-only write failure is detected before MongoDB is contacted; incident waits for authorized admin approval and manual recovery.",
   },
   invalid_tracking_data: {
     id: "invalid_tracking_data",
@@ -75,7 +76,7 @@ const SCENARIOS = {
     requiresOrder: "any",
     params: {},
     expected:
-      "Every payload rejected with HTTP 400, last valid location and progress kept, one incident recorded and verified.",
+      "Invalid payloads are rejected, last valid location and progress are preserved, and the incident waits for admin review.",
   },
   process_crash: {
     id: "process_crash",
@@ -86,7 +87,7 @@ const SCENARIOS = {
     requiresOrder: "none",
     params: {},
     expected:
-      "PM2 restarts the process; on startup the API verifies MongoDB and its own /api/health, resumes rider workers and marks the incident RECOVERED.",
+      "PM2 restarts the process and startup health is checked; incident remains pending authorized admin approval.",
   },
 };
 
@@ -162,6 +163,9 @@ async function waitForStatus(incidentId, statuses, timeoutMs) {
 // ---------------------------------------------------------------------------
 // Scenario A — rider tracking failure
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Scenario A — rider tracking failure
+// ---------------------------------------------------------------------------
 async function runRiderTracking(run, params) {
   const { runId } = run;
   const orderId = String(run.orderId);
@@ -170,7 +174,8 @@ async function runRiderTracking(run, params) {
 
   if (!order || !worker || order.status === "Delivered") {
     return finish(runId, "BLOCKED", {
-      observed: "The selected order has no running rider simulation. Start the rider in the Delivery console first.",
+      observed:
+        "The selected order has no running rider simulation. Start the rider in the Delivery console first.",
     });
   }
 
@@ -180,85 +185,184 @@ async function runRiderTracking(run, params) {
     routeProgress: order.routeProgress || 0,
     lastSuccessfulLocationAt: order.tracking?.lastSuccessfulLocationAt,
   };
+
   const injectedAt = new Date();
 
+  // Keep the injected tracking fault active until authorized manual recovery.
   faults.injectTrackingFault({
     orderId,
     mode: params.mode,
     generation: worker.generation,
-    durationMs: params.mode === "device_offline" ? params.durationMs : 30000,
+    durationMs:
+      params.mode === "device_offline" ? params.durationMs : 30000,
     runId,
+    manualHold: true,
   });
-  await step(runId, params.mode === "stuck_worker"
-    ? `Stalled tracking worker generation ${worker.generation} (fault ends when the worker is replaced, max 30s)`
-    : `Rider device marked offline for ${params.durationMs} ms; every location write will fail`);
 
-  try {
-    const incident = await waitForIncident(
-      { orderId: order._id, incidentType: tracking.STALE_TYPE, detectedAt: { $gte: injectedAt } },
-      sim.STALE_AFTER_MS + 10000
-    );
+  await step(
+    runId,
+    params.mode === "stuck_worker"
+      ? `Stalled tracking worker generation ${worker.generation}; fault remains active until authorized manual recovery`
+      : `Rider device marked offline; every location write will fail until authorized manual recovery`
+  );
 
-    if (!incident) {
-      return finish(runId, "FAILED", { observed: "No stale-tracking incident was detected within the expected window." });
-    }
+  // Wait for the tracking monitor to detect the injected failure.
+  // const incident = await waitForIncident(
+  //   {
+  //     orderId: order._id,
+  //     incidentType: tracking.STALE_TYPE,
+  //     detectedAt: { $gte: injectedAt },
+  //   },
+  //   sim.STALE_AFTER_MS + 10000
+  // );
+const incident = await waitForIncident(
+  {
+    orderId: order._id,
+    incidentType: tracking.STALE_TYPE,
+    runId,
+    detectedAt: { $gte: injectedAt },
+  },
+  sim.STALE_AFTER_MS + 10000
+);
+  if (!incident) {
+    return finish(runId, "DEGRADED", {
+      observed:
+        "Tracking failure was injected, but no incident was detected within the expected window. The fault remains active; admin intervention is required.",
+    });
+  }
 
-    await linkIncident(runId, incident._id);
-    await step(runId, `Incident ${incident._id} detected by the tracking monitor (TTD ${incident.detectionTimeMs} ms)`);
+  await linkIncident(runId, incident._id);
 
-    const during = await Order.findById(orderId).lean();
-    const preserved =
-      sim.validCoordinates(during.location.latitude, during.location.longitude) &&
-      (during.routeProgress || 0) >= before.routeProgress;
-    await step(runId, preserved
+  await step(
+    runId,
+    `Incident ${incident._id} detected by the tracking monitor (TTD ${incident.detectionTimeMs} ms)`
+  );
+
+  // Confirm that the last valid location was preserved.
+  const during = await Order.findById(orderId).lean();
+
+  if (!during?.location) {
+    return finish(runId, "FAILED", {
+      incidentId: incident._id,
+      observed:
+        "Order location could not be read after fault injection. The tracking fault remains active.",
+    });
+  }
+
+  const preserved =
+    sim.validCoordinates(
+      during.location.latitude,
+      during.location.longitude
+    ) &&
+    (during.routeProgress || 0) >= before.routeProgress;
+
+  await step(
+    runId,
+    preserved
       ? `Last valid location preserved during the fault (${during.location.latitude.toFixed(5)}, ${during.location.longitude.toFixed(5)}, progress ${during.routeProgress})`
-      : "Stored location was NOT preserved during the fault");
+      : "Stored location was NOT preserved during the fault"
+  );
 
-    const final = await waitForStatus(incident._id, ["recovered", "degraded", "failed"], 60000);
-    const after = await Order.findById(orderId).lean();
-    const freshAfterDetection =
-      after?.tracking?.lastSuccessfulLocationAt &&
-      new Date(after.tracking.lastSuccessfulLocationAt) > new Date(incident.detectedAt);
+  // Stop the Chaos Run when the incident reaches an approval or recovery state.
+  // Do not automatically repair or clear the injected fault.
+  const final = await waitForStatus(
+    incident._id,
+    [
+      "awaiting_approval",
+      "approved",
+      "recovering",
+      "verifying",
+      "recovered",
+      "degraded",
+      "failed",
+    ],
+    60000
+  );
 
-    const evidence = {
-      before,
-      during: { latitude: during.location.latitude, longitude: during.location.longitude, routeProgress: during.routeProgress },
-      after: after && {
-        latitude: after.location.latitude,
-        longitude: after.location.longitude,
-        routeProgress: after.routeProgress,
-        lastSuccessfulLocationAt: after.tracking?.lastSuccessfulLocationAt,
-      },
-      preservedDuringFault: preserved,
-      freshLocationAfterDetection: Boolean(freshAfterDetection),
-      incidentStatus: final?.status,
-      retryCount: final?.retryCount,
-      ttdMs: final?.detectionTimeMs,
-      ttrMs: final?.recoveryTimeMs,
-    };
+  const after = await Order.findById(orderId).lean();
 
-    if (final?.status === "recovered" && preserved && freshAfterDetection) {
-      return finish(runId, "PASSED", {
-        incidentId: incident._id,
-        evidence,
-        observed: `Stale tracking detected in ${final.detectionTimeMs} ms, worker restarted (${final.retryCount + 1} attempt(s)), fresh location verified; TTR ${final.recoveryTimeMs} ms.`,
-      });
-    }
-    if (final?.status === "degraded") {
-      return finish(runId, "DEGRADED", {
-        incidentId: incident._id,
-        evidence,
-        observed: "Recovery attempts could not produce a fresh location in time. Last confirmed location kept and shown as stale; the monitor keeps checking.",
-      });
-    }
+  const freshAfterDetection =
+    after?.tracking?.lastSuccessfulLocationAt &&
+    new Date(after.tracking.lastSuccessfulLocationAt) >
+      new Date(incident.detectedAt);
+
+  const evidence = {
+    before,
+    during: {
+      latitude: during.location.latitude,
+      longitude: during.location.longitude,
+      routeProgress: during.routeProgress,
+    },
+    after: after
+      ? {
+          latitude: after.location.latitude,
+          longitude: after.location.longitude,
+          routeProgress: after.routeProgress,
+          lastSuccessfulLocationAt:
+            after.tracking?.lastSuccessfulLocationAt,
+        }
+      : null,
+    preservedDuringFault: preserved,
+    freshLocationAfterDetection: Boolean(freshAfterDetection),
+    incidentStatus: final?.status,
+    retryCount: final?.retryCount,
+    ttdMs: final?.detectionTimeMs,
+    ttrMs: final?.recoveryTimeMs,
+  };
+
+  // Admin approval or manual recovery is pending/in progress.
+  if (
+    [
+      "awaiting_approval",
+      "approved",
+      "recovering",
+      "verifying",
+    ].includes(final?.status)
+  ) {
+    return finish(runId, "DEGRADED", {
+      incidentId: incident._id,
+      evidence,
+      observed: `Failure detected successfully. Incident status: ${final.status}. Authorized admin approval and manual recovery are required. Tracking fault remains active.`,
+    });
+  }
+
+  // PASSED is allowed only after successful, verified manual recovery.
+  if (
+    final?.status === "recovered" &&
+    preserved &&
+    freshAfterDetection
+  ) {
+    return finish(runId, "PASSED", {
+      incidentId: incident._id,
+      evidence,
+      observed: `Stale tracking detected in ${final.detectionTimeMs} ms, worker restarted (${(final.retryCount || 0) + 1} attempt(s)), fresh location verified; TTR ${final.recoveryTimeMs} ms.`,
+    });
+  }
+
+  if (final?.status === "degraded") {
+    return finish(runId, "DEGRADED", {
+      incidentId: incident._id,
+      evidence,
+      observed:
+        "Recovery could not produce a fresh location. Last confirmed location is preserved and shown as stale.",
+    });
+  }
+
+  if (final?.status === "failed") {
     return finish(runId, "FAILED", {
       incidentId: incident._id,
       evidence,
-      observed: `Incident ended as ${final?.status || "unknown"}; preserved=${preserved}, fresh=${Boolean(freshAfterDetection)}.`,
+      observed:
+        "Incident recovery failed. Admin intervention is required.",
     });
-  } finally {
-    faults.clearTrackingFault(orderId);
   }
+
+  // Timeout or an unexpected status: do not clear the injected fault.
+  return finish(runId, "DEGRADED", {
+    incidentId: incident._id,
+    evidence,
+    observed: `Incident status is ${final?.status || "unknown"}. Tracking fault remains active pending admin intervention.`,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -267,215 +371,453 @@ async function runRiderTracking(run, params) {
 async function runOsrmOutage(run, params) {
   const { runId } = run;
   let destination = DEFAULT_DESTINATION;
+
   if (run.orderId) {
     const order = await Order.findById(run.orderId).lean();
     if (sim.validCoordinates(order?.destinationLocation?.latitude, order?.destinationLocation?.longitude)) {
-      destination = { latitude: order.destinationLocation.latitude, longitude: order.destinationLocation.longitude };
+      destination = {
+        latitude: order.destinationLocation.latitude,
+        longitude: order.destinationLocation.longitude,
+      };
     }
   }
+
   const origin = PICKUP;
   const routeKey = makeCacheKey(origin, destination);
-
-  if (getCircuitStatus().circuitState !== "CLOSED") {
+  const circuitBefore = getCircuitStatus();
+  if (circuitBefore.circuitState !== "CLOSED") {
     return finish(runId, "BLOCKED", {
-      observed: `Routing circuit is ${getCircuitStatus().circuitState}. Wait for it to close before running this test.`,
+      observed: `Routing circuit is ${circuitBefore.circuitState}. Wait for it to close before running this test.`,
     });
   }
 
-  // 1. Make sure a valid last-known route exists (real OSRM call).
-  try {
-    const primed = await getRoadRouteWithHealing(origin, destination);
-    await step(runId, `Baseline route obtained from ${primed.source} (${primed.coordinates.length} points)`);
-  } catch (error) {
-    return finish(runId, "BLOCKED", {
-      observed: `Real OSRM is unreachable before injection (${error.message}); cannot run a controlled test.`,
-    });
+  // Prefer an already cached, previously verified route. This makes repeat
+  // Chaos Lab runs independent of an unnecessary extra baseline request.
+  // If no cache exists, obtain a real OSRM route first; never invent geometry.
+  let baseline = getCachedRouteForTest(routeKey);
+  if (baseline) {
+    await step(
+      runId,
+      `Reusing previously verified cached baseline route (${baseline.coordinates.length} points)`
+    );
+  } else {
+    try {
+      baseline = await getRoadRouteWithHealing(origin, destination);
+      if (!Array.isArray(baseline.coordinates) || baseline.coordinates.length < 2) {
+        throw new Error("Baseline route geometry is missing or invalid");
+      }
+      await step(
+        runId,
+        `Baseline route obtained from ${baseline.source} (${baseline.coordinates.length} points)`
+      );
+    } catch (error) {
+      return finish(runId, "BLOCKED", {
+        observed:
+          `No verified cached route is available and the real OSRM baseline request failed (${error.message}). ` +
+          "The outage was not injected. Restore OSRM connectivity or create a normal order route, then retry.",
+        evidence: { routeKey, baselineAvailable: false, baselineError: error.message },
+      });
+    }
   }
 
-  // 2. Inject a bounded outage.
   const injectedAt = new Date();
   configureRoutingChaos("always", { durationMs: params.durationMs, runId });
-  await step(runId, `Routing wrapper set to fail every request for ${params.durationMs} ms`);
+  await step(runId, `Injected bounded OSRM outage for ${params.durationMs} ms; automatic recovery is disabled`);
 
+  let first;
   try {
-    const first = await getRoadRouteWithHealing(origin, destination);
-    await step(runId, `Request during outage: source=${first.source}, degraded=${first.degraded}, attempts=${first.attempts}, circuit=${first.circuit.circuitState}`);
-
-    const incident = await Incident.findOne({ routeKey, detectedAt: { $gte: injectedAt } }).sort({ detectedAt: -1 });
-    if (incident) {
-      await linkIncident(runId, incident._id);
-      await step(runId, `Incident ${incident._id} recorded (${incident.status})`);
-    }
-
-    const second = await getRoadRouteWithHealing(origin, destination);
-    await step(runId, `Request while circuit OPEN: attempts=${second.attempts} (external call skipped), source=${second.source}`);
-
-    // 3. Wait for the outage window and the circuit cooldown to pass.
-    const waitDeadline = Date.now() + params.durationMs + 25000;
-    while (Date.now() < waitDeadline) {
-      const circuit = getCircuitStatus();
-      if (circuit.failureMode === "off" && circuit.cooldownRemainingMs === 0) break;
-      await sleep(500);
-    }
-    await step(runId, "Outage window ended and cooldown elapsed; sending half-open probe");
-
-    let probe;
-    try {
-      probe = await getRoadRouteWithHealing(origin, destination);
-    } catch (error) {
-      probe = { source: "error", degraded: true, message: error.message, circuit: getCircuitStatus() };
-    }
-    await step(runId, `Probe result: source=${probe.source}, degraded=${probe.degraded}, circuit=${probe.circuit?.circuitState}`);
-
-    const final = incident ? await Incident.findById(incident._id).lean() : null;
-    const evidence = {
-      routeKey,
-      duringOutage: { source: first.source, degraded: first.degraded, attempts: first.attempts, circuit: first.circuit.circuitState },
-      whileOpen: { source: second.source, attempts: second.attempts },
-      probe: { source: probe.source, degraded: probe.degraded, circuit: probe.circuit?.circuitState, message: probe.message },
-      incidentStatus: final?.status,
+    first = await getRoadRouteWithHealing(origin, destination);
+  } catch (error) {
+    first = {
+      source: "error",
+      degraded: true,
+      attempts: null,
+      message: error.message,
+      circuit: getCircuitStatus(),
     };
-
-    const fallbackWorked = first.source === "cache" && first.degraded;
-    const liveRestored = probe.source === "osrm" && !probe.degraded && probe.circuit?.circuitState === "CLOSED";
-
-    if (fallbackWorked && liveRestored && final?.status === "recovered") {
-      return finish(runId, "PASSED", {
-        incidentId: incident._id,
-        evidence,
-        observed: `Retries exhausted, circuit opened, cached route served while degraded, half-open probe restored live OSRM. TTR ${final.recoveryTimeMs} ms.`,
-      });
-    }
-    if (fallbackWorked && !liveRestored) {
-      return finish(runId, "DEGRADED", {
-        incidentId: incident?._id,
-        evidence,
-        observed: `Fallback worked but live routing was not restored by the probe: ${probe.message}`,
-      });
-    }
-    return finish(runId, "FAILED", {
-      incidentId: incident?._id,
-      evidence,
-      observed: `Unexpected behaviour: fallback=${fallbackWorked}, live=${liveRestored}, incident=${final?.status || "none"}.`,
-    });
-  } finally {
-    if (getCircuitStatus().failureMode !== "off") configureRoutingChaos("off");
   }
+
+  await step(
+    runId,
+    `Request during outage: source=${first.source}, degraded=${first.degraded}, attempts=${first.attempts}, circuit=${first.circuit?.circuitState}`
+  );
+
+  // The routing service records the incident. Wait briefly because incident creation
+  // happens inside the route wrapper and may complete just after the request returns.
+  // const incident = await waitForIncident(
+  //   { routeKey, detectedAt: { $gte: injectedAt } },
+  //   5000
+  // );
+  const incident = await waitForIncident(
+  {
+    incidentType: "external_route_service_failure",
+    runId,
+    routeKey,
+    detectedAt: { $gte: injectedAt },
+  },
+  10000
+);
+
+  if (incident) {
+    await linkIncident(runId, incident._id);
+    await step(runId, `Routing incident ${incident._id} recorded with status ${incident.status}`);
+  }
+
+  const evidence = {
+    routeKey,
+    baseline: {
+      source: baseline?.source || "cache",
+      points: baseline?.coordinates?.length || 0,
+    },
+    duringOutage: {
+      source: first.source,
+      degraded: first.degraded,
+      attempts: first.attempts,
+      circuit: first.circuit?.circuitState,
+      message: first.message,
+    },
+    incidentStatus: incident?.status || null,
+    manualApprovalRequired: Boolean(incident),
+  };
+
+  const fallbackWorked = first.source === "cache" && first.degraded;
+  if (incident && fallbackWorked) {
+    return finish(runId, "PASSED", {
+      incidentId: incident._id,
+      evidence,
+      observed: "OSRM failure was detected and cached fallback served the request. Incident remains pending authorized admin approval and manual recovery; no automatic probe or repair was run.",
+    });
+  }
+
+  return finish(runId, "DEGRADED", {
+    incidentId: incident?._id,
+    evidence,
+    observed: `Outage injected; fallbackWorked=${fallbackWorked}; incident=${incident?.status || "not detected"}. The bounded fault will expire, but incident recovery requires an authorized admin.`,
+  });
 }
 
 // ---------------------------------------------------------------------------
 // Scenario C — database write failure
-// ---------------------------------------------------------------------------
+// // ---------------------------------------------------------------------------
+
+// async function runDbFailure(run, params) {
+//   const { runId } = run;
+//   const op = "reliability-probe-write";
+//   const expectedFailures = params.failCount;
+
+//   if (mongoose.connection.readyState !== 1) {
+//     return finish(runId, "BLOCKED", {
+//       observed: "MongoDB is not connected; cannot run a controlled DB test.",
+//     });
+//   }
+
+//   faults.injectDbFault({
+//     op,
+//     failCount: expectedFailures,
+//     runId,
+//   });
+
+//   await step(
+//     runId,
+//     `Armed ${expectedFailures} simulated transient errors on '${op}'`
+//   );
+
+//   const failures = [];
+//   const successfulWrites = [];
+
+//   let incident = null;
+
+//   try {
+//     // Execute exactly the configured number of probe writes.
+//     // Each injected failure should happen before MongoDB is contacted.
+//     for (let attempt = 1; attempt <= expectedFailures; attempt += 1) {
+//       const token = crypto.randomBytes(8).toString("hex");
+
+//       try {
+//         await faults.guardedDbOp(op, () =>
+//           ReliabilityProbe.create({ runId, token })
+//         );
+
+//         successfulWrites.push(attempt);
+
+//         await step(
+//           runId,
+//           `Probe attempt ${attempt}/${expectedFailures} unexpectedly succeeded`
+//         );
+//       } catch (error) {
+//         failures.push({
+//           attempt,
+//           message: error.message,
+//           retryable: Boolean(error.retryable),
+//         });
+
+//         await step(
+//           runId,
+//           `Probe attempt ${attempt}/${expectedFailures} failed as expected: ${error.message}`
+//         );
+//       }
+//     }
+//   } finally {
+//     // Never leave the test fault armed for unrelated database operations.
+//     faults.clearDbFault();
+
+//     // Remove any probe records if an unexpected write succeeded.
+//     await ReliabilityProbe.deleteMany({ runId }).catch((error) => {
+//       console.error("Probe cleanup error:", error.message);
+//     });
+//   }
+
+//   if (failures.length === 0) {
+//     return finish(runId, "FAILED", {
+//       observed:
+//         "None of the injected database failures triggered. No incident was created.",
+//       evidence: {
+//         operation: op,
+//         expectedFailures,
+//         actualFailures: 0,
+//         successfulWrites,
+//       },
+//     });
+//   }
+
+//   incident = await openIncident({
+//     incidentType: "database_operation_failure",
+//     service: "mongodb",
+//     severity: "high",
+//     source: "chaos_lab",
+//     scenario: "db_failure",
+//     runId,
+//     customerScope: "global",
+//     customerVisible: true,
+//     diagnosis: failures[0].message,
+//     evidence: {
+//       operation: op,
+//       expectedFailures,
+//       actualFailures: failures.length,
+//       successfulWrites: successfulWrites.length,
+//       failures,
+//       readyState: mongoose.connection.readyState,
+//     },
+//   });
+
+//   await linkIncident(runId, incident._id);
+
+//   await transition(incident._id, "diagnosing", {
+//     note: "Classifying simulated database write failures",
+//     rootCause:
+//       "Simulated transient database write errors were raised by the test fault injector before MongoDB was contacted.",
+//     evidence: {
+//       operation: op,
+//       expectedFailures,
+//       actualFailures: failures.length,
+//     },
+//   });
+
+//   await transition(incident._id, "awaiting_approval", {
+//     note: "Diagnosis complete; awaiting authorized admin approval for manual recovery",
+//     evidence: {
+//       manualRecoveryRequired: true,
+//     },
+//   });
+
+//   const final = await Incident.findById(incident._id).lean();
+
+//   const testPassed =
+//     failures.length === expectedFailures &&
+//     successfulWrites.length === 0 &&
+//     final?.status === "awaiting_approval";
+
+//   return finish(runId, testPassed ? "PASSED" : "FAILED", {
+//     incidentId: incident._id,
+//     evidence: {
+//       operation: op,
+//       expectedFailures,
+//       actualFailures: failures.length,
+//       successfulWrites: successfulWrites.length,
+//       failures,
+//       incidentStatus: final?.status,
+//       manualApprovalRequired: true,
+//     },
+//     observed: testPassed
+//       ? `All ${expectedFailures} simulated database write attempts failed as expected before MongoDB was contacted. Incident is awaiting admin approval; no automatic recovery was executed.`
+//       : `Database test did not fully match expectations: expected ${expectedFailures} failures, observed ${failures.length}, unexpected successful writes ${successfulWrites.length}, incident status ${final?.status || "unknown"}.`,
+//   });
+// }
+
 async function runDbFailure(run, params) {
   const { runId } = run;
-  const MAX_ATTEMPTS = 4;
-  const token = crypto.randomBytes(8).toString("hex");
   const op = "reliability-probe-write";
+  const expectedFailures = params.failCount;
 
   if (mongoose.connection.readyState !== 1) {
-    return finish(runId, "BLOCKED", { observed: "MongoDB is not connected; cannot run a controlled DB test." });
+    return finish(runId, "BLOCKED", {
+      observed: "MongoDB is not connected; cannot run a controlled DB test.",
+    });
   }
 
-  faults.injectDbFault({ op, failCount: params.failCount, runId });
-  await step(runId, `Armed ${params.failCount} simulated transient error(s) on '${op}'`);
+  faults.injectDbFault({
+    op,
+    failCount: expectedFailures,
+    runId,
+  });
 
-  let incident = null;
-  let written = null;
-  let attempts = 0;
-  const errors = [];
+  await step(
+    runId,
+    `Armed ${expectedFailures} simulated transient errors on '${op}'`
+  );
+
+  const failures = [];
+  const successfulWrites = [];
+
+  let cleanup = {
+    attempted: false,
+    deletedCount: null,
+    remainingRecords: null,
+    passed: false,
+    error: null,
+  };
 
   try {
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      attempts = attempt;
+    for (let attempt = 1; attempt <= expectedFailures; attempt += 1) {
+      const token = crypto.randomBytes(8).toString("hex");
+
       try {
-        written = await faults.guardedDbOp(op, () => ReliabilityProbe.create({ runId, token }));
-        await step(runId, `Attempt ${attempt}: probe write succeeded (${written._id})`);
-        if (incident) {
-          await transition(incident._id, "recovering", {
-            note: "Retry succeeded",
-            retry: attempt > 1,
-            action: { name: "retry_with_backoff", ok: true, detail: `Attempt ${attempt} succeeded.` },
-          });
-        }
-        break;
+        await faults.guardedDbOp(op, () =>
+          ReliabilityProbe.create({ runId, token })
+        );
+
+        successfulWrites.push(attempt);
+
+        await step(
+          runId,
+          `Probe attempt ${attempt}/${expectedFailures} unexpectedly succeeded`
+        );
       } catch (error) {
-        errors.push(error.message);
-        await step(runId, `Attempt ${attempt}: ${error.message}`);
-
-        if (!incident) {
-          incident = await openIncident({
-            incidentType: "database_operation_failure",
-            service: "mongodb",
-            severity: "high",
-            source: "chaos_lab",
-            scenario: "db_failure",
-            runId,
-            diagnosis: error.message,
-            evidence: { operation: op, errors },
-          });
-          await linkIncident(runId, incident._id);
-          await transition(incident._id, "diagnosing", {
-            note: "Classifying database error",
-            rootCause: error.retryable
-              ? "Transient database error on a write (retryable). Connection is still up, so a bounded retry is safe."
-              : `Non-retryable database error: ${error.message}`,
-            evidence: { readyState: mongoose.connection.readyState },
-          });
-          if (!error.retryable) break;
-        }
-
-        await transition(incident._id, "recovering", {
-          note: "Retrying with exponential backoff",
-          retry: attempt > 1,
-          evidence: { errors },
-          action: { name: "retry_with_backoff", ok: false, detail: `Attempt ${attempt} failed: ${error.message}` },
+        failures.push({
+          attempt,
+          message: error.message,
+          retryable: Boolean(error.retryable),
         });
 
-        if (attempt < MAX_ATTEMPTS) await sleep(200 * 2 ** (attempt - 1));
+        await step(
+          runId,
+          `Probe attempt ${attempt}/${expectedFailures} failed: ${error.message}`
+        );
       }
     }
   } finally {
+    // Always disable the injected fault before further database operations.
     faults.clearDbFault();
-  }
 
-  if (!incident) {
-    return finish(runId, "FAILED", { observed: "The injected fault did not trigger; no incident was created." });
-  }
+    // Remove unexpected successful probe writes and verify cleanup.
+    cleanup.attempted = true;
 
-  if (!written) {
-    await transition(incident._id, "failed", {
-      note: "All retries failed",
-      verification: { passed: false, detail: `${attempts} attempts failed; nothing was written.` },
+    try {
+      const deletion = await ReliabilityProbe.deleteMany({ runId });
+      cleanup.deletedCount = deletion.deletedCount;
+
+      cleanup.remainingRecords = await ReliabilityProbe.countDocuments({
+        runId,
+      });
+
+      cleanup.passed =
+        cleanup.remainingRecords === 0;
+
+      if (!cleanup.passed) {
+        cleanup.error = "Probe records remain after cleanup.";
+      }
+    } catch (error) {
+      cleanup.error = error.message;
+      cleanup.passed = false;
+
+      console.error("Database probe cleanup error:", error.message);
+    }
+
+    await step(
+      runId,
+      cleanup.passed
+        ? "Probe cleanup verified: no temporary records remain"
+        : `Probe cleanup verification failed: ${cleanup.error || "Unknown error"}`
+    ).catch((error) => {
+      console.error("Could not record cleanup step:", error.message);
     });
+  }
+
+  const evidence = {
+    operation: op,
+    expectedFailures,
+    actualFailures: failures.length,
+    successfulWrites: successfulWrites.length,
+    failures,
+    cleanup,
+  };
+
+  if (failures.length === 0) {
     return finish(runId, "FAILED", {
-      incidentId: incident._id,
-      evidence: { attempts, errors },
-      observed: `All ${attempts} attempts failed; incident marked FAILED (safe: no partial data written).`,
+      evidence,
+      observed:
+        "No injected database failures were triggered. No incident was created.",
     });
   }
 
-  await transition(incident._id, "verifying", { note: "Read-after-write check" });
-  const readBack = await ReliabilityProbe.findById(written._id).lean();
-  const verified = readBack?.token === token;
-
-  if (verified) {
-    const final = await transition(incident._id, "recovered", {
-      note: "Write verified by reading it back",
-      verification: { passed: true, detail: `Probe ${written._id} read back with matching token after ${attempts} attempt(s).` },
-    });
-    return finish(runId, "PASSED", {
-      incidentId: incident._id,
-      evidence: { attempts, errors, probeId: String(written._id) },
-      observed: `${errors.length} simulated failure(s), succeeded on attempt ${attempts}, read-after-write verified. TTR ${final.recoveryTimeMs} ms.`,
-    });
-  }
-
-  await transition(incident._id, "failed", {
-    note: "Read-after-write mismatch",
-    verification: { passed: false, detail: "Probe document could not be read back." },
+  const incident = await openIncident({
+    incidentType: "database_operation_failure",
+    service: "mongodb",
+    severity: "high",
+    source: "chaos_lab",
+    scenario: "db_failure",
+    runId,
+    customerScope: "global",
+    customerVisible: true,
+    diagnosis: failures[0].message,
+    evidence: {
+      ...evidence,
+      readyState: mongoose.connection.readyState,
+    },
   });
-  return finish(runId, "FAILED", { incidentId: incident._id, observed: "Write reported success but could not be read back." });
+
+  await linkIncident(runId, incident._id);
+
+  await transition(incident._id, "diagnosing", {
+    note: "Classifying simulated database write failures",
+    rootCause:
+      "Simulated transient database write errors were raised by the test fault injector before MongoDB was contacted.",
+    evidence: {
+      operation: op,
+      expectedFailures,
+      actualFailures: failures.length,
+    },
+  });
+
+  await transition(incident._id, "awaiting_approval", {
+    note: "Diagnosis complete; awaiting authorized admin approval for manual recovery",
+    evidence: {
+      manualRecoveryRequired: true,
+    },
+  });
+
+  const final = await Incident.findById(incident._id).lean();
+
+  const testPassed =
+    failures.length === expectedFailures &&
+    successfulWrites.length === 0 &&
+    cleanup.passed &&
+    final?.status === "awaiting_approval";
+
+  return finish(runId, testPassed ? "PASSED" : "FAILED", {
+    incidentId: incident._id,
+    evidence: {
+      ...evidence,
+      incidentStatus: final?.status,
+      manualApprovalRequired: true,
+    },
+    observed: testPassed
+      ? `All ${expectedFailures} simulated database writes failed as expected. Probe cleanup passed. Incident is awaiting admin approval; no automatic recovery was executed.`
+      : `Database test verification failed: expected ${expectedFailures} failures, observed ${failures.length}, successful writes ${successfulWrites.length}, cleanup passed=${cleanup.passed}, incident status=${final?.status || "unknown"}.`,
+  });
 }
+
+
 
 // ---------------------------------------------------------------------------
 // Scenario E — invalid tracking data
@@ -484,10 +826,16 @@ async function runInvalidData(run) {
   const { runId } = run;
   const order = await Order.findById(run.orderId).lean();
   if (!order || !sim.validCoordinates(order.location?.latitude, order.location?.longitude)) {
-    return finish(runId, "BLOCKED", { observed: "Selected order not found or has no valid stored location." });
+    return finish(runId, "BLOCKED", {
+      observed: "Selected order not found or has no valid stored location.",
+    });
   }
 
-  const before = { latitude: order.location.latitude, longitude: order.location.longitude, routeProgress: order.routeProgress || 0 };
+  const before = {
+    latitude: order.location.latitude,
+    longitude: order.location.longitude,
+    routeProgress: order.routeProgress || 0,
+  };
   const payloads = [
     { latitude: 999, longitude: 74.64 },
     { latitude: "abc", longitude: 74.64 },
@@ -500,10 +848,15 @@ async function runInvalidData(run) {
   for (const payload of payloads) {
     try {
       await tracking.applyLocationUpdate(order._id, payload, { runId });
-      results.push({ payload, rejected: false });
+      results.push({ payload, rejected: false, statusCode: null });
       await step(runId, `Payload ${JSON.stringify(payload)} was ACCEPTED (unexpected)`);
     } catch (error) {
-      results.push({ payload, rejected: error.statusCode === 400, message: error.message });
+      results.push({
+        payload,
+        rejected: error.statusCode === 400,
+        statusCode: error.statusCode || null,
+        message: error.message,
+      });
       incidentId = incidentId || error.incidentId || null;
       await step(runId, `Payload ${JSON.stringify(payload)} rejected: ${error.message}`);
     }
@@ -513,29 +866,44 @@ async function runInvalidData(run) {
 
   const after = await Order.findById(order._id).lean();
   const incident = incidentId ? await Incident.findById(incidentId).lean() : null;
-  const allRejected = results.every((r) => r.rejected);
-  const preserved =
+  const allRejected = results.length === payloads.length && results.every((item) => item.rejected);
+  const preserved = Boolean(
+    after?.location &&
     sim.validCoordinates(after.location.latitude, after.location.longitude) &&
-    (after.routeProgress || 0) >= before.routeProgress;
+    (after.routeProgress || 0) >= before.routeProgress
+  );
 
   const evidence = {
     results,
     before,
-    after: { latitude: after.location.latitude, longitude: after.location.longitude, routeProgress: after.routeProgress },
-    incidentStatus: incident?.status,
+    after: after?.location
+      ? {
+          latitude: after.location.latitude,
+          longitude: after.location.longitude,
+          routeProgress: after.routeProgress,
+        }
+      : null,
+    incidentStatus: incident?.status || null,
+    manualApprovalRequired: Boolean(incident),
   };
 
-  if (allRejected && preserved && incident?.status === "recovered") {
+  if (
+  allRejected &&
+  preserved &&
+  incident &&
+  incident.status === "awaiting_approval"
+) {
     return finish(runId, "PASSED", {
       incidentId,
       evidence,
-      observed: `All ${payloads.length} invalid payloads rejected; last valid location and progress preserved; one incident recorded and verified.`,
+      observed: `All ${payloads.length} invalid payloads were rejected and the last valid location/progress was preserved. Incident remains ${incident.status}; admin approval is required for any incident closure.`,
     });
   }
+
   return finish(runId, "FAILED", {
     incidentId,
     evidence,
-    observed: `allRejected=${allRejected}, preserved=${preserved}, incident=${incident?.status || "none"}.`,
+    observed: `Validation test failed: allRejected=${allRejected}, preserved=${preserved}, incident=${incident?.status || "none"}.`,
   });
 }
 
@@ -556,6 +924,8 @@ async function runProcessCrash(run) {
     source: "chaos_lab",
     scenario: "process_crash",
     runId,
+    customerScope: "global",
+    customerVisible: true,
     diagnosis: "Controlled API process exit (code 1) triggered from the Chaos Lab.",
     evidence: { pid: process.pid, pmId: process.env.pm_id ?? null, uptimeSeconds: Math.floor(process.uptime()) },
   });
@@ -564,9 +934,9 @@ async function runProcessCrash(run) {
     note: "Process exit is intentional",
     rootCause: "Node.js process terminated; requests cannot be served until the supervisor restarts it.",
   });
-  await transition(incident._id, "recovering", {
-    note: "Waiting for supervisor",
-    action: { name: "supervisor_restart", ok: null, detail: "Waiting for PM2 to restart the process." },
+  await transition(incident._id, "awaiting_approval", {
+    note: "Crash detected; supervisor restart and health verification will be observed, but incident closure requires authorized admin approval",
+    evidence: { manualRecoveryRequired: true },
   });
   await step(runId, `Incident ${incident._id} persisted; exiting process ${process.pid} in 500 ms`);
 
@@ -575,51 +945,69 @@ async function runProcessCrash(run) {
 
 // Runs once after the server is listening again.
 async function finalizeAfterStartup({ port }) {
-  // Crash incidents waiting for a restart are verified now.
+  // A process restart is observable automatically, but it must not silently
+  // approve or close the incident. The incident stays awaiting_approval.
   const crashIncidents = await Incident.find({
     incidentType: "api_process_crash",
-    status: { $in: ["recovering", "verifying"] },
+    status: "awaiting_approval",
   });
 
   for (const incident of crashIncidents) {
     try {
-      await transition(incident._id, "verifying", { note: "Process restarted; running health checks" });
-      const dbOk = mongoose.connection.readyState === 1 && (await mongoose.connection.db.admin().ping()).ok === 1;
+      const dbOk =
+        mongoose.connection.readyState === 1 &&
+        (await mongoose.connection.db.admin().ping()).ok === 1;
       let healthOk = false;
       let healthStatus = null;
+
       try {
-        const response = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(5000) });
+        const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+          signal: AbortSignal.timeout(5000),
+        });
         healthStatus = response.status;
         healthOk = response.ok;
       } catch {
         healthOk = false;
       }
+
       const oldPid = incident.evidence?.pid;
       const newProcess = oldPid !== process.pid;
-      const passed = dbOk && healthOk && newProcess;
+      const checksPassed = dbOk && healthOk && newProcess;
+      const detail = `MongoDB ping ${dbOk ? "ok" : "failed"}; GET /api/health -> ${healthStatus ?? "unreachable"}; new pid ${process.pid} (was ${oldPid}).`;
 
-      await transition(incident._id, passed ? "recovered" : "failed", {
-        note: passed ? "Supervisor restart verified" : "Restart verification failed",
-        action: {
-          name: "supervisor_restart",
-          ok: passed,
-          detail: `Process restarted (pid ${oldPid} -> ${process.pid}).`,
-        },
-        verification: {
-          passed,
-          detail: `MongoDB ping ${dbOk ? "ok" : "failed"}; GET /api/health -> ${healthStatus ?? "unreachable"}; new pid ${process.pid} (was ${oldPid}).`,
-        },
-        evidence: { newPid: process.pid, restartedAt: new Date().toISOString() },
-      });
+      await Incident.updateOne(
+        { _id: incident._id, status: "awaiting_approval" },
+        {
+          $set: {
+            "evidence.restartVerification": {
+              checkedAt: new Date(),
+              oldPid,
+              newPid: process.pid,
+              dbOk,
+              healthStatus,
+              healthOk,
+              newProcess,
+              passed: checksPassed,
+              detail,
+            },
+          },
+        }
+      );
+
+      await step(
+        incident.runId,
+        checksPassed
+          ? "PM2 restart and startup health checks passed; incident remains awaiting admin approval"
+          : `Startup verification did not fully pass: ${detail}`
+      );
 
       if (incident.runId) {
-        const final = await Incident.findById(incident._id).lean();
-        await finish(incident.runId, passed ? "PASSED" : "FAILED", {
+        await finish(incident.runId, checksPassed ? "PASSED" : "DEGRADED", {
           incidentId: incident._id,
-          evidence: { oldPid, newPid: process.pid, dbOk, healthStatus },
-          observed: passed
-            ? `PM2 restarted the API (pid ${oldPid} -> ${process.pid}); health verified. Downtime/TTR ${final.recoveryTimeMs} ms.`
-            : "Process restarted but health verification failed.",
+          evidence: { oldPid, newPid: process.pid, dbOk, healthStatus, healthOk, checksPassed },
+          observed: checksPassed
+            ? `PM2 restarted the API and startup health checks passed. Incident remains awaiting authorized admin approval; it has not been auto-recovered.`
+            : `API restarted, but startup verification needs attention: ${detail}`,
         });
       }
     } catch (error) {
@@ -631,8 +1019,14 @@ async function finalizeAfterStartup({ port }) {
   await ChaosRun.updateMany(
     { status: "RUNNING", scenario: { $ne: "process_crash" } },
     {
-      $set: { status: "FAILED", observed: "Run interrupted by a server restart.", finishedAt: new Date() },
-      $push: { steps: { at: new Date(), message: "Run interrupted by a server restart" } },
+      $set: {
+        status: "FAILED",
+        observed: "Run interrupted by a server restart.",
+        finishedAt: new Date(),
+      },
+      $push: {
+        steps: { at: new Date(), message: "Run interrupted by a server restart" },
+      },
     }
   );
 
@@ -674,6 +1068,32 @@ function validateRequest({ scenario, orderId, params = {} }) {
 
 async function startRun({ scenario, orderId, params, triggeredBy }) {
   const { definition, params: clean } = validateRequest({ scenario, orderId, params });
+
+  // Validate scenario-specific prerequisites before persisting a ChaosRun.
+  // This returns a clear 4xx response instead of creating a run that can only BLOCK.
+  if (["rider_tracking", "invalid_tracking_data"].includes(scenario)) {
+    const target = await Order.findById(orderId).lean();
+    if (!target || target.status === "Delivered") {
+      const error = new Error("Select an existing, non-delivered test order.");
+      error.statusCode = 400;
+      throw error;
+    }
+    const validLocation = sim.validCoordinates(
+      target.location?.latitude,
+      target.location?.longitude
+    );
+    if (!validLocation) {
+      const error = new Error("The selected order has no valid last-known location.");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (scenario === "rider_tracking" &&
+        (target.status !== "Out for Delivery" || !sim.isRunning(orderId))) {
+      const error = new Error("Rider tracking failure requires an Out for Delivery order with an active rider simulation.");
+      error.statusCode = 409;
+      throw error;
+    }
+  }
 
   if (activeRun) {
     const error = new Error(`Another Chaos Lab run is in progress (${activeRun.runId}). Wait for it to finish.`);
@@ -722,9 +1142,14 @@ async function startRun({ scenario, orderId, params, triggeredBy }) {
       console.error(`Chaos run ${runId} error:`, error);
       await finish(runId, "FAILED", { observed: `Runner error: ${error.message}` }).catch(() => {});
     })
+    // .finally(() => {
+    //   activeRun = null;
+    // });
     .finally(() => {
-      activeRun = null;
-    });
+  if (activeRun?.runId === runId) {
+    activeRun = null;
+  }
+});
 
   return run.toObject();
 }

@@ -16,3 +16,27 @@ npm-debug.log*
 
 # Local data backups written by maintenance scripts
 server/backups/
+
+# Additional secret protection
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+
+# Python environment
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Backup files
+*.zip
+*.rar
+*.bak
+
+# Block all environment files including examples
+.env
+.env.*
+*.env
+*.env.*

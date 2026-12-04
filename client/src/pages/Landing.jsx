@@ -33,19 +33,19 @@ const STEPS = [
   ["Manage", "Monitor order progress and update delivery statuses."],
 ];
 
-export default function Landing() {
+export default function Landing({ theme, onToggleTheme }) {
   const navigate = useNavigate();
-  const openConsole = () => navigate("/console");
+  const openConsole = () => navigate("/order");
 
   return (
     <>
-      <Navbar onOpenConsole={openConsole} />
+      <Navbar theme={theme} onToggleTheme={onToggleTheme} />
 
       <main id="top">
         <section className="hero">
           <div className="container hero__grid">
             <div>
-              <span className="tag">DELIVERY MANAGEMENT PLATFORM</span>
+              <span className="tag">ORDER TRACKING & DELIVERY PLATFORM</span>
 
               <h1 className="hero__title">
                 Every delivery.
@@ -59,9 +59,7 @@ export default function Landing() {
                 delivery management platform.
               </p> */}
               <p className="hero__text">
-  Manage orders, monitor delivery progress, and visualize rider
-  locations with HealTrack — your unified order tracking and
-  self-healing delivery management platform.
+  Book a delivery, complete checkout and follow your rider on a live map. HealTrack brings every order update into one clear experience.
 </p>
 
               <div className="hero__actions">
@@ -70,7 +68,7 @@ export default function Landing() {
                   className="btn btn--primary"
                   onClick={openConsole}
                 >
-                  Start Tracking →
+                  Book a delivery →
                 </button>
 
                 <a className="btn btn--ghost" href="#features">
@@ -92,7 +90,7 @@ export default function Landing() {
             <span className="tag">PLATFORM FEATURES</span>
 
             <h2 className="section__title">
-              Everything you need to manage deliveries.
+              A smoother delivery journey, from booking to doorstep.
             </h2>
 
             <p className="split__text">
@@ -151,7 +149,7 @@ export default function Landing() {
                 className="btn btn--primary"
                 onClick={openConsole}
               >
-                Open Delivery Console →
+                Book a delivery →
               </button>
             </div>
           </div>
@@ -160,7 +158,7 @@ export default function Landing() {
         <Contact />
       </main>
 
-      <Footer onOpenConsole={openConsole} />
+      <Footer />
     </>
   );
 }

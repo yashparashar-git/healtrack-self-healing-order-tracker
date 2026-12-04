@@ -1,4 +1,4 @@
-
+/* eslint-disable react-hooks/set-state-in-effect, react-hooks/preserve-manual-memoization */
 // File location: src/pages/DeliveryConsole.jsx
 // Order delivery console: backend se connected code + poora UI, ek hi file mein.
 // Sections: 1 Backend code (hook)   2 UI pieces   3 Page (sabse neeche)
@@ -52,7 +52,7 @@ async function request(url, options = {}) {
   try {
     response = await fetch(url, {
       ...options,
-      headers: { "Content-Type": "application/json", ...options.headers },
+      headers: { "Content-Type": "application/json", ...(localStorage.getItem("healtrack_token") ? { Authorization: `Bearer ${localStorage.getItem("healtrack_token")}` } : {}), ...options.headers },
     });
   } catch {
     throw new Error("Cannot reach the server. Is the backend running?");
@@ -73,15 +73,18 @@ async function request(url, options = {}) {
 
 function useDeliveryConsole() {
   const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [deliveryType, setDeliveryType] = useState("Parcel delivery");
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [selectedLocation, setSelectedLocation] = useState(null);
   const [suggestions, setSuggestions] = useState([]);
   const [searchingLocations, setSearchingLocations] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
 
-  const [orderIdInput, setOrderIdInput] = useState(() => sessionStorage.getItem("healtrack.selectedOrderId") || "");
-  const [orderId, setOrderId] = useState(() => sessionStorage.getItem("healtrack.selectedOrderId") || "");
+  const [orderIdInput, setOrderIdInput] = useState("");
+  const [orderId, setOrderId] = useState("");
   const [order, setOrder] = useState(null);
+  const [orders, setOrders] = useState([]);
 
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -98,15 +101,26 @@ function useDeliveryConsole() {
   const currentId = useRef("");
   const inFlight = useRef(false);
 
-  // Restore the selected order after navigating between Delivery Console,
-  // Chaos Lab and the Self-Healing Portal.
-  useEffect(() => {
-    const savedId = sessionStorage.getItem("healtrack.selectedOrderId") || "";
-    if (!ID_PATTERN.test(savedId)) return;
-    currentId.current = savedId;
-    setOrderIdInput((value) => value || savedId);
-    setOrderId((value) => value || savedId);
+  const refreshOrders = useCallback(async () => {
+    try {
+      const data = await request(API);
+      setOrders(data.orders || []);
+    } catch { /* health indicator reports API state separately */ }
   }, []);
+
+  useEffect(() => {
+    refreshOrders();
+    const timer = setInterval(refreshOrders, 5000);
+    return () => clearInterval(timer);
+  }, [refreshOrders]);
+
+  async function selectOrder(id) {
+    currentId.current = id;
+    setOrderIdInput(id);
+    setOrderId(id);
+    setOrder(null);
+    await loadTracking(id, true);
+  }
 
   const loadTracking = useCallback(async (id, showError = false) => {
     if (!id) return;
@@ -116,10 +130,18 @@ function useDeliveryConsole() {
       if (id !== currentId.current) return; // purane order ka late response ignore
 
       failures.current = 0;
-      setOrder(data);
+      const trackedOrder = data.order || data;
+      setOrder(trackedOrder);
       setFetchedAt(Date.now());
       setConnection("online");
-      setSimulationRunning(Boolean(data.simulationRunning));
+      // setSimulationRunning(Boolean(trackedOrder.simulationRunning));
+      setSimulationRunning(
+  Boolean(
+    trackedOrder.simulationRunning ||
+    trackedOrder.tracking?.simulationActive ||
+    trackedOrder.tracking?.simulationRunning
+  )
+);
       if (showError) setError("");
     } catch (err) {
       if (id !== currentId.current) return;
@@ -152,18 +174,6 @@ function useDeliveryConsole() {
       clearInterval(timer);
     };
   }, []);
-
-  // orderid usestate
-  useEffect(() => {
-  if (!orderId) return;
-
-  sessionStorage.setItem("healtrack.selectedOrderId", orderId);
-
-  currentId.current = orderId;
-  setOrderIdInput(orderId);
-
-  loadTracking(orderId);
-}, [orderId]);
 
   // Address search (typing rukne ke 600ms baad)
   const canSearch = showSuggestions && !selectedLocation && deliveryAddress.trim().length >= 3;
@@ -210,40 +220,6 @@ function useDeliveryConsole() {
     const timer = setInterval(tick, 3000);
     return () => clearInterval(timer);
   }, [orderId, loadTracking]);
-
-  const [latestReliabilityIncident, setLatestReliabilityIncident] = useState(null);
-
-  // Poll persisted incidents so Chaos Lab / Self-Healing Portal outcomes are
-  // visible when the operator returns to this console.
-  useEffect(() => {
-    let active = true;
-    const refreshIncidents = async () => {
-      try {
-        const data = await request(`${API_BASE}/api/reliability/incidents?limit=20`);
-        if (!active) return;
-        const incidents = Array.isArray(data.incidents) ? data.incidents : [];
-        const selectedId = orderId || sessionStorage.getItem("healtrack.selectedOrderId") || "";
-        const relevant = incidents.filter((incident) => {
-          const incidentOrderId = incident.orderId?._id || incident.orderId;
-          const isOrderIncident = selectedId && incidentOrderId && String(incidentOrderId) === String(selectedId);
-          const isGlobalIncident = !incidentOrderId;
-          const detectedAt = new Date(incident.detectedAt || incident.createdAt || 0).getTime();
-          // Keep global incidents visible for 30 minutes, avoiding stale old notices.
-          return isOrderIncident || (isGlobalIncident && Date.now() - detectedAt < 30 * 60 * 1000);
-        });
-        relevant.sort((a, b) => new Date(b.updatedAt || b.detectedAt || b.createdAt || 0) - new Date(a.updatedAt || a.detectedAt || a.createdAt || 0));
-        setLatestReliabilityIncident(relevant[0] || null);
-      } catch {
-        // Incident polling is supplemental; don't hide the order if it fails.
-      }
-    };
-    refreshIncidents();
-    const timer = setInterval(refreshIncidents, 3000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [orderId]);
 
   // Location ki umr client par badhti rehti hai, taaki backend band hone par "fresh" na dikhe
   const hasOrder = Boolean(order);
@@ -292,6 +268,8 @@ function useDeliveryConsole() {
         method: "POST",
         body: JSON.stringify({
           customerName: customerName.trim(),
+          customerPhone: customerPhone.trim(),
+          deliveryType,
           deliveryAddress: selectedLocation.name,
           destinationLatitude: selectedLocation.latitude,
           destinationLongitude: selectedLocation.longitude,
@@ -299,10 +277,12 @@ function useDeliveryConsole() {
       });
 
       const createdOrder = data.order;
-      const id = createdOrder._id;
+      if (!createdOrder?._id) {
+        throw new Error("The server response did not include the created order.");
+      }
+      const id = String(createdOrder._id);
 
       currentId.current = id;
-      sessionStorage.setItem("healtrack.selectedOrderId", id);
       failures.current = 0;
       setOrderIdInput(id);
       setOrderId(id);
@@ -311,8 +291,11 @@ function useDeliveryConsole() {
       setConnection("online");
       setSimulationRunning(false);
       setMessage(`Order ${createdOrder.orderNumber} created successfully.`);
+      refreshOrders();
 
       setCustomerName("");
+      setCustomerPhone("");
+      setDeliveryType("Parcel delivery");
       setDeliveryAddress("");
       setSelectedLocation(null);
       setSuggestions([]);
@@ -343,7 +326,6 @@ function useDeliveryConsole() {
     }
 
     currentId.current = id;
-    sessionStorage.setItem("healtrack.selectedOrderId", id);
     setOrderId(id);
     await loadTracking(id, true);
   }
@@ -424,7 +406,7 @@ function useDeliveryConsole() {
 
   return {
     // form
-    customerName, setCustomerName, deliveryAddress, setDeliveryAddress,
+    customerName, setCustomerName, customerPhone, setCustomerPhone, deliveryType, setDeliveryType, deliveryAddress, setDeliveryAddress,
     selectedLocation, setSelectedLocation,
     suggestions: canSearch ? suggestions : [],
     searchingLocations: canSearch && searchingLocations,
@@ -432,11 +414,10 @@ function useDeliveryConsole() {
     // load order
     orderIdInput, setOrderIdInput, trackOrder,
     // order + tracking
-    orderId, order, statusIndex, advanceStatus, controlSimulation, busy, simulationRunning,
+    orderId, order, orders, selectOrder, statusIndex, advanceStatus, controlSimulation, busy, simulationRunning,
     freshness, locationAge, hasLocation, latitude, longitude,
     // status
     apiState, apiLabel, apiOnline, apiChecked, connection, message, error,
-    latestReliabilityIncident,
   };
 }
 
@@ -444,152 +425,63 @@ function useDeliveryConsole() {
    2. UI PIECES: chhote hisse jo page par dikhte hain
    ===================================================================== */
 
-function TrackingNotice({ order }) {
-  const incident = order?.tracking?.incident;
-  if (!incident) return null;
+function getCustomerActiveIncident(order) {
+  // customerImpact.activeIncident is authoritative when the backend provides it.
+  // An explicit null means there is no active customer-facing failure.
+  const hasAuthoritativeIncident =
+    order?.customerImpact &&
+    Object.prototype.hasOwnProperty.call(order.customerImpact, "activeIncident");
 
-  if (["detected", "diagnosing", "recovering", "verifying"].includes(incident.status)) {
-    return (
-      <div className="cs-notice cs-notice--warn" role="status">
-        Rider location is delayed. HealTrack detected the problem at {new Date(incident.detectedAt).toLocaleTimeString()} and is
-        reconnecting tracking{incident.retryCount ? ` (retry ${incident.retryCount})` : ""}. The map shows the last confirmed location.
-      </div>
-    );
-  }
-  if (incident.status === "degraded") {
-    return (
-      <div className="cs-notice cs-notice--warn" role="status">
-        Live tracking is unavailable right now. Showing the last confirmed location; it will update automatically when the rider reconnects.
-      </div>
-    );
-  }
-  if (incident.status === "recovered") {
-    return (
-      <div className="cs-notice cs-notice--ok" role="status">
-        Live tracking restored at {new Date(incident.recoveredAt).toLocaleTimeString()} — a fresh rider location was received and verified.
-      </div>
-    );
-  }
-  return null;
+  const incident = hasAuthoritativeIncident
+    ? order.customerImpact.activeIncident
+    : order?.tracking?.incident;
+
+  if (!incident || incident.status === "recovered") return null;
+  return incident;
 }
 
-// function ReliabilityIncidentNotice({ incident }) {
-//   if (!incident) return null;
-
-//   const status = String(incident.status || "detected").toLowerCase();
-//   const title = incident.incidentType || incident.service || "System reliability incident";
-//   const details = incident.diagnosis || incident.message || incident.description || "";
-
-//   if (status === "recovered") {
-//     return (
-//       <div className="cs-notice cs-notice--ok" role="status">
-//         <strong>Recovery verified:</strong> {title} is recovered. {details ? `${details} ` : ""}
-//         {incident.recoveredAt ? `Verified at ${new Date(incident.recoveredAt).toLocaleTimeString()}.` : "The latest incident status is recovered."}
-//       </div>
-//     );
-//   }
-
-//   if (status === "degraded" || status === "failed") {
-//     return (
-//       <div className="cs-notice cs-notice--warn" role="status">
-//         <strong>{status === "degraded" ? "Service degraded:" : "Recovery failed:"}</strong> {title}. {details || "The incident remains unresolved; the order is kept visible and its last known data is retained."}
-//       </div>
-//     );
-//   }
-
-//   return (
-//     <div className="cs-notice cs-notice--warn" role="status">
-//       <strong>Failure detected:</strong> {title} — status: {status}. {details || "HealTrack is tracking this incident. Your selected order remains loaded."}
-//       {" "}<Link className="cs-link" to={`/healing?incident=${incident._id}`}>View / recover incident →</Link>
-//     </div>
-//   );
-// }
-
-// new reliasblityincidentnotice
-function ReliabilityIncidentNotice({ incident }) {
+function TrackingNotice({ order }) {
+  const incident = getCustomerActiveIncident(order);
   if (!incident) return null;
 
-  const status = String(incident.status || "detected").toLowerCase();
-  const title = incident.incidentType || incident.service || "System reliability incident";
-  const details =
-    incident.diagnosis ||
-    incident.message ||
-    incident.description ||
-    "";
+  const status = String(incident.status || "").toLowerCase();
+  const activeStatuses = [
+    "detected",
+    "diagnosing",
+    "awaiting_approval",
+    "approved",
+    "recovering",
+    "verifying",
+    "degraded",
+    "failed",
+  ];
 
-  const incidentLink = incident._id
-    ? `/healing?incident=${incident._id}`
-    : "/healing";
-
-  if (status === "recovered") {
-    const verificationPassed = incident.verification?.passed;
-
-    if (verificationPassed === false) {
-      return (
-        <div className="cs-notice cs-notice--warn" role="status">
-          <strong>Recovery not verified:</strong> {title}. The incident is marked
-          recovered, but its verification result failed. Check the Self-Healing Portal.
-          <Link className="cs-link" to={incidentLink}>
-            {" "}Review incident →
-          </Link>
-        </div>
-      );
-    }
-
-    return (
-      <div className="cs-notice cs-notice--ok" role="status">
-        <strong>Recovery reported:</strong> {title}.{" "}
-        {details ? `${details} ` : ""}
-        {incident.recoveredAt
-          ? `Reported at ${new Date(incident.recoveredAt).toLocaleTimeString()}.`
-          : "The backend reports that this incident is recovered."}
-        <Link className="cs-link" to={incidentLink}>
-          {" "}View incident →
-        </Link>
-      </div>
-    );
-  }
+  // Recovered incidents are intentionally not shown as active notifications.
+  if (!activeStatuses.includes(status)) return null;
 
   if (status === "degraded" || status === "failed") {
     return (
       <div className="cs-notice cs-notice--warn" role="status">
-        <strong>{status === "degraded" ? "Service degraded:" : "Recovery failed:"}</strong>{" "}
-        {title}.{" "}
-        {details ||
-          "The incident remains unresolved. The selected order and its last known data should remain visible."}
-        <Link className="cs-link" to={incidentLink}>
-          {" "}Review / recover →
-        </Link>
+        Live tracking is currently unavailable. The map shows the last confirmed location while HealTrack monitors the issue.
       </div>
     );
   }
 
-  if (["detected", "diagnosing", "recovering", "verifying"].includes(status)) {
-    const labels = {
-      detected: "Failure detected",
-      diagnosing: "Diagnosis in progress",
-      recovering: "Recovery in progress",
-      verifying: "Verifying recovery",
-    };
-
-    return (
-      <div className="cs-notice cs-notice--warn" role="status">
-        <strong>{labels[status]}:</strong> {title}.{" "}
-        {details || "Your selected order remains loaded while HealTrack tracks the incident."}
-        <Link className="cs-link" to={incidentLink}>
-          {" "}Open Self-Healing Portal →
-        </Link>
-      </div>
-    );
-  }
+  const detectedAt = incident.detectedAt
+    ? new Date(incident.detectedAt).toLocaleTimeString()
+    : null;
+  const approvalPending = status === "awaiting_approval";
+  const approved = status === "approved";
 
   return (
     <div className="cs-notice cs-notice--warn" role="status">
-      <strong>Incident status: {status}</strong> — {title}.{" "}
-      Check the incident details before assuming recovery succeeded.
-      <Link className="cs-link" to={incidentLink}>
-        {" "}View incident →
-      </Link>
+      Rider location is delayed{detectedAt ? ` (detected at ${detectedAt})` : ""}.
+      {approvalPending
+        ? " The recovery request is awaiting administrator approval."
+        : approved
+          ? " Recovery is approved and waiting to be executed."
+          : " HealTrack is working through the recovery process."}
+      {incident.retryCount ? ` (retry ${incident.retryCount})` : ""} The map shows the last confirmed location.
     </div>
   );
 }
@@ -639,7 +531,7 @@ function OrderSummary({ order, freshness, locationAge, simulationRunning }) {
 }
 
 function OrderForm({
-  createOrder, customerName, setCustomerName, deliveryAddress, setDeliveryAddress,
+  createOrder, customerName, setCustomerName, customerPhone, setCustomerPhone, deliveryType, setDeliveryType, deliveryAddress, setDeliveryAddress,
   selectedLocation, setSelectedLocation, showSuggestions, setShowSuggestions,
   searchingLocations, suggestions, chooseLocation, loading,
 }) {
@@ -661,7 +553,17 @@ function OrderForm({
         </div>
 
         <div className="field">
-          <label className="field__label" htmlFor="deliveryAddress">Delivery address</label>
+          <label className="field__label" htmlFor="customerPhone">Mobile number</label>
+          <input className="field__input" id="customerPhone" value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} placeholder="10-digit mobile number" inputMode="numeric" pattern="[6-9][0-9]{9}" required />
+        </div>
+        <div className="field">
+          <label className="field__label" htmlFor="deliveryType">Delivery type</label>
+          <select className="field__input" id="deliveryType" value={deliveryType} onChange={(event) => setDeliveryType(event.target.value)}>
+            <option>Parcel delivery</option><option>Document delivery</option><option>Food delivery</option><option>Grocery delivery</option>
+          </select>
+        </div>
+        <div className="field">
+          <label className="field__label" htmlFor="deliveryAddress">Delivery address · Ajmer–Pushkar only</label>
           <div className="cs-search">
             <input
               className="field__input"
@@ -709,7 +611,7 @@ function OrderForm({
 
         {selectedLocation && (
           <p className="cs-selected">
-            Location selected: {selectedLocation.latitude.toFixed(5)}, {selectedLocation.longitude.toFixed(5)}
+            Location selected: {Number(selectedLocation.latitude).toFixed(5)}, {Number(selectedLocation.longitude).toFixed(5)}
             <button
               type="button"
               className="cs-link"
@@ -735,6 +637,13 @@ function OrderForm({
   );
 }
 
+
+function OrderQueue({ orders, orderId, selectOrder }) {
+  return <section className="cs-card"><div className="cs-card__head"><div><h2 className="cs-card__title">Live order queue</h2><p className="cs-sub">Latest Ajmer–Pushkar bookings</p></div><span className="cs-count">{orders.length} orders</span></div>
+    <div className="cs-order-queue">{orders.slice(0, 8).map((item) => <button type="button" key={item._id} className={`cs-order-item ${String(item._id) === orderId ? "selected" : ""}`} onClick={() => selectOrder(String(item._id))}><span><b>{item.orderNumber}</b><small>{item.customerName} · {item.deliveryType}</small></span><em>{item.status}</em><strong>₹{Number(item.totalAmount || 0).toFixed(0)}</strong></button>)}{orders.length === 0 && <p className="cs-sub">No orders have been created yet.</p>}</div>
+  </section>;
+}
+
 function LoadOrder({ trackOrder, orderIdInput, setOrderIdInput }) {
   return (
     <section className="cs-card">
@@ -758,7 +667,7 @@ function LoadOrder({ trackOrder, orderIdInput, setOrderIdInput }) {
 }
 
 function MapPanel({
-  order, freshness, locationAge, simulationRunning, busy, controlSimulation,
+  theme, order, freshness, locationAge, simulationRunning, busy, controlSimulation,
   hasLocation, latitude, longitude,
 }) {
   if (!order) {
@@ -771,6 +680,7 @@ function MapPanel({
   }
 
   const fresh = FRESHNESS[freshness];
+  const paymentAllowed = order.paymentStatus === "Paid" || order.paymentMethod === "Cash on Delivery";
   const showAge = ["live", "stale", "reconnecting"].includes(freshness) && locationAge !== null;
 
   return (
@@ -789,7 +699,7 @@ function MapPanel({
       <div className="cs-toolbar">
         <p className="cs-toolbar__dest">To: {order.destinationLocation?.name || order.deliveryAddress}</p>
         <div className="cs-toolbar__actions">
-          <button className="btn btn--primary btn--sm" disabled={busy || simulationRunning || freshness === "delivered"} onClick={() => controlSimulation("start")}>
+          <button className="btn btn--primary btn--sm" title={!paymentAllowed ? "Payment or COD selection is required" : "Start rider simulation"} disabled={busy || simulationRunning || freshness === "delivered" || !paymentAllowed} onClick={() => controlSimulation("start")}>
             Start rider
           </button>
           <button className="btn btn--ghost btn--sm" disabled={busy || !simulationRunning} onClick={() => controlSimulation("stop")}>
@@ -799,19 +709,20 @@ function MapPanel({
       </div>
 
       <div className="cs-map">
-        {hasLocation ? (
-          <DeliveryMap
-            location={order.location}
-            pickupLocation={order.pickupLocation}
-            destinationLocation={order.destinationLocation}
-            routeCoordinates={order.routeCoordinates}
-          />
-        ) : (
-          <div className="cs-map__empty">Location temporarily unavailable</div>
-        )}
+        <DeliveryMap
+          location={order.location}
+          pickupLocation={order.pickupLocation}
+          destinationLocation={order.destinationLocation}
+          routeCoordinates={order.routeCoordinates}
+          routeProgress={order.routeProgress}
+          theme={theme}
+        />
       </div>
 
       <dl className="cs-coords">
+        <div><dt>PAYMENT</dt><dd>{order.paymentStatus || "Pending"} · {order.paymentMethod || "—"}</dd></div>
+        <div><dt>ORDER VALUE</dt><dd>₹{Number(order.totalAmount || 0).toFixed(2)}</dd></div>
+        <div><dt>ETA</dt><dd>{order.estimatedDeliveryMinutes ? `${order.estimatedDeliveryMinutes} min` : "—"}</dd></div>
         <div><dt>LATITUDE</dt><dd>{hasLocation ? Number(latitude).toFixed(6) : "—"}</dd></div>
         <div><dt>LONGITUDE</dt><dd>{hasLocation ? Number(longitude).toFixed(6) : "—"}</dd></div>
         <div><dt>ROUTE POINTS</dt><dd>{order.routeCoordinates?.length || 0}</dd></div>
@@ -820,7 +731,7 @@ function MapPanel({
   );
 }
 
-function StatusTimeline({ order, statusIndex, advanceStatus, busy }) {
+function StatusTimeline({ order, statusIndex, advanceStatus, busy, simulationRunning }) {
   if (!order) return null;
 
   const done = statusIndex >= STATUSES.length - 1;
@@ -845,17 +756,12 @@ function StatusTimeline({ order, statusIndex, advanceStatus, busy }) {
         ))}
       </ol>
 
-      <button className="btn btn--ghost btn--block" onClick={advanceStatus} disabled={busy || statusIndex < 0 || done}>
-        {done ? "Order delivered" : `Mark as ${STATUSES[statusIndex + 1]}`}
+      <button className="btn btn--ghost btn--block" onClick={advanceStatus} disabled={busy || simulationRunning || statusIndex < 0 || done}>
+        {done ? "Order delivered" : simulationRunning ? "Status controlled by rider simulation" : `Mark as ${STATUSES[statusIndex + 1]}`}
       </button>
     </section>
   );
 }
-
-const RELIABILITY_LINKS = [
-  ["/healing", "Self-Healing Portal", "Live health, incidents, verified recoveries and TTD/TTR"],
-  ["/chaos", "Chaos Lab", "Inject controlled failures and measure recovery"],
-];
 
 function SystemHealth({ apiState, apiLabel, connection, orderId, order, simulationRunning }) {
   const apiTone = apiState === "online" ? "ok" : apiState === "offline" ? "bad" : "info";
@@ -880,14 +786,7 @@ function SystemHealth({ apiState, apiLabel, connection, orderId, order, simulati
         <li><span>Rider simulation</span><span className={`cs-pill cs-pill--${simulationRunning ? "ok" : "info"}`}><span className="dot" />{simulationRunning ? "Running" : "Stopped"}</span></li>
       </ul>
 
-      <div className="cs-soon">
-        {RELIABILITY_LINKS.map(([to, title, text]) => (
-          <Link className="cs-soon__item" key={to} to={to}>
-            <p className="cs-soon__title">{title} →</p>
-            <p className="cs-soon__text">{text}</p>
-          </Link>
-        ))}
-      </div>
+      <p className="cs-hint">Location and order updates are supplied by the HealTrack delivery backend. Simulated rider movement is clearly labelled.</p>
     </section>
   );
 }
@@ -897,42 +796,47 @@ function SystemHealth({ apiState, apiLabel, connection, orderId, order, simulati
    ===================================================================== */
 // Sirf layout. Saara data useDeliveryConsole hook se aata hai.
 
-export default function DeliveryConsole() {
+export default function DeliveryConsole({ theme, onToggleTheme }) {
   const c = useDeliveryConsole();
 
   return (
     <>
-      <ConsoleNav apiState={c.apiState} apiLabel={c.apiLabel} />
+      <ConsoleNav apiState={c.apiState} apiLabel={c.apiLabel} theme={theme} onToggleTheme={onToggleTheme} />
 
       <main className="container cs-page">
         <div className="cs-head">
-          <h1>Delivery console</h1>
-          <p>Create an order, follow its route and control the rider.</p>
-          <Link className="btn btn--ghost btn--sm" to="/healing">Open Self-Healing Portal →</Link>
+          <div>
+            <h1>Delivery console</h1>
+            <p>Manage active orders, follow rider movement and review delivery progress.</p>
+          </div>
+          <button type="button" className="console-theme-toggle" onClick={onToggleTheme}>{theme === "light" ? "☾  Dark theme" : "☀  Light theme"}</button>
         </div>
 
         <Notices connection={c.connection} error={c.error} message={c.message} />
         <TrackingNotice order={c.order} />
-        <ReliabilityIncidentNotice incident={c.latestReliabilityIncident} />
         <OrderSummary {...c} />
 
-        <div className="cs-grid">
-          <aside className="cs-side">
+        <div className="cs-grid cs-grid--tower">
+          <aside className="cs-side" aria-label="Order operations">
             <OrderForm {...c} />
+            <OrderQueue orders={c.orders} orderId={c.orderId} selectOrder={c.selectOrder} />
             <LoadOrder {...c} />
           </aside>
 
-          <div className="cs-main">
-            <MapPanel {...c} />
+          <main className="cs-main cs-main--map" aria-label="Live delivery map">
+            <MapPanel {...c} theme={theme} />
+          </main>
+
+          <aside className="cs-insights" aria-label="Selected order and platform health">
             <StatusTimeline {...c} />
             <SystemHealth {...c} />
-          </div>
+          </aside>
         </div>
       </main>
 
       <footer className="footer cs-foot">
         <div className="container footer__bottom">
-          <span>HealTrack AI © 2026</span>
+          <span>HealTrack © 2026</span>
           <div className="footer__meta">
             <span>Simulated rider, not real GPS</span>
             <Link className="footer__link" to="/">Back to overview</Link>

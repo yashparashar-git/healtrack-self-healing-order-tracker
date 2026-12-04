@@ -1,4 +1,4 @@
-// NetworkCard: "Delivery network" visual (hub, rider, destination)
+// NetworkCard: "Live delivery overview" visual (hub, rider, destination)
 // File location: src/components/NetworkCard.jsx
 const LINES = [
   "M25 250 L100 200 L145 220 L205 125 L275 155 L330 70 L415 100",
@@ -12,7 +12,7 @@ export default function NetworkCard() {
   return (
     <div className="net">
       <div className="net__top">
-        <span className="net__label">Delivery network</span>
+        <span className="net__label">Live delivery overview</span>
         <span className="net__live"><span className="dot dot--ok" />Demo environment</span>
       </div>
 
@@ -35,10 +35,10 @@ export default function NetworkCard() {
 
       <div className="net__bottom">
         <div className="net__approach">
-          <span className="net__label">System approach</span>
-          <strong>Detect → Diagnose → Recover</strong>
+          <span className="net__label">Delivery journey</span>
+          <strong>Book → Dispatch → Deliver</strong>
         </div>
-        <span className="net__status"><span className="dot dot--teal" />Monitoring ready</span>
+        <span className="net__status"><span className="dot dot--teal" />Tracking demo</span>
       </div>
     </div>
   );

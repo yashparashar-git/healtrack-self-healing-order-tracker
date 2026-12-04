@@ -1,464 +1,298 @@
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import ConsoleNav from "../components/ConsoleNav";
-import { LifecycleStrip } from "../components/IncidentLifecycle";
-import { clockTime, formatMs, request, statusTone, timeAgo } from "../lib/api";
-import "./healing.css";
+import { request, statusTone, timeAgo } from "../lib/api.js";
 
-const RUN_TONE = { RUNNING: "warn", PASSED: "ok", DEGRADED: "warn", FAILED: "bad", BLOCKED: "bad" };
+const SCENARIO_LABELS = {
+  rider_tracking: "Rider tracking failure",
+  osrm_outage: "Routing / OSRM outage",
+  db_failure: "Database probe failure",
+  invalid_tracking_data: "Invalid tracking data",
+  process_crash: "API process crash",
+};
 
-function useChaosLab() {
+function unwrapList(payload, key) {
+  return Array.isArray(payload?.[key]) ? payload[key] : [];
+}
+
+function needsOrder(scenario) {
+  return ["running", "any"].includes(scenario?.requiresOrder);
+}
+
+export default function ChaosLab() {
   const [status, setStatus] = useState(null);
   const [scenarios, setScenarios] = useState([]);
   const [targets, setTargets] = useState([]);
   const [runs, setRuns] = useState([]);
-  const [apiState, setApiState] = useState("checking");
+  const [scenarioId, setScenarioId] = useState("rider_tracking");
+  const [orderId, setOrderId] = useState("");
+  const [mode, setMode] = useState("stuck_worker");
+  const [durationMs, setDurationMs] = useState(12000);
+  const [failCount, setFailCount] = useState(2);
+  const [loading, setLoading] = useState(true);
+  const [injecting, setInjecting] = useState(false);
   const [error, setError] = useState("");
-
-  const [selectedId, setSelectedId] = useState("rider_tracking");
-  const [orderId, setOrderId] = useState(() => sessionStorage.getItem("healtrack.selectedOrderId") || "");
-  const [params, setParams] = useState({});
-  const [currentRunId, setCurrentRunId] = useState("");
-  const [currentRun, setCurrentRun] = useState(null);
-  const [currentIncident, setCurrentIncident] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState("");
 
-  const refresh = useCallback(async () => {
+  const load = useCallback(async () => {
     try {
       const [statusData, scenarioData, targetData, runData] = await Promise.all([
         request("/api/chaos/status"),
         request("/api/chaos/scenarios"),
         request("/api/chaos/targets"),
-        request("/api/chaos/runs?limit=15"),
+        request("/api/chaos/runs?limit=20"),
       ]);
       setStatus(statusData);
-      setScenarios(scenarioData.scenarios || []);
-      setTargets(targetData.targets || []);
-      setRuns(runData.runs || []);
-      setApiState("online");
+      setScenarios(unwrapList(scenarioData, "scenarios"));
+      setTargets(unwrapList(targetData, "targets"));
+      setRuns(unwrapList(runData, "runs"));
       setError("");
     } catch (err) {
-      setApiState(err.offline ? "offline" : "online");
-      setError(err.message);
+      setError(err.message || "Unable to connect to the Chaos Lab API.");
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const first = setTimeout(refresh, 0);
-    const timer = setInterval(refresh, 3000);
-    return () => {
-      clearTimeout(first);
-      clearInterval(timer);
-    };
-  }, [refresh]);
+    load();
+    const timer = setInterval(load, 4000);
+    return () => clearInterval(timer);
+  }, [load]);
 
-  // Follow the selected run and its linked incident while it is shown.
+  const selectedScenario = useMemo(
+    () => scenarios.find((item) => item.id === scenarioId) || null,
+    [scenarios, scenarioId]
+  );
+
+  const eligibleTargets = useMemo(() => {
+    if (selectedScenario?.requiresOrder === "running") {
+      return targets.filter((item) => item.simulationRunning && item.status === "Out for Delivery");
+    }
+    if (selectedScenario?.requiresOrder === "any") {
+      return targets.filter((item) => item.status !== "Delivered");
+    }
+    if (selectedScenario?.requiresOrder === "optional") {
+      return targets.filter((item) => item.status !== "Delivered");
+    }
+    return [];
+  }, [targets, selectedScenario]);
+
   useEffect(() => {
-    if (!currentRunId) return undefined;
-    let active = true;
+    if (selectedScenario?.requiresOrder === "optional") return;
+    if (eligibleTargets.length && !eligibleTargets.some((item) => item.id === orderId)) {
+      setOrderId(eligibleTargets[0].id);
+    }
+    if (!eligibleTargets.length && orderId) setOrderId("");
+  }, [eligibleTargets, orderId]);
 
-    const poll = async () => {
-      try {
-        const { run } = await request(`/api/chaos/runs/${currentRunId}`);
-        if (!active) return;
-        setCurrentRun(run);
-        if (run.incidentId) {
-          const { incident } = await request(`/api/reliability/incidents/${run.incidentId}`);
-          if (active) setCurrentIncident(incident);
-        } else {
-          setCurrentIncident(null);
-        }
-      } catch (err) {
-        // During the crash scenario the API is briefly down; keep polling.
-        if (active && !err.offline) setError(err.message);
-      }
-    };
+  async function injectFailure() {
+    if (!selectedScenario) return;
+    const orderRequired = needsOrder(selectedScenario);
+    if (orderRequired && !orderId) {
+      setError("Select an eligible test order before injecting this failure.");
+      return;
+    }
 
-    poll();
-    const timer = setInterval(poll, 1000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [currentRunId]);
+    const highRisk = scenarioId === "process_crash";
+    const confirmed = window.confirm(
+      highRisk
+        ? "HIGH RISK: This will terminate the local API process. Continue only if PM2 is supervising the server and you are prepared for a brief API outage."
+        : `Inject ${SCENARIO_LABELS[scenarioId] || selectedScenario.name}? This affects ${orderId ? "the selected test order" : "the selected test service"} only within the scenario's documented safety boundary.`
+    );
+    if (!confirmed) return;
 
-  function updateOrderId(id) {
-    setOrderId(id);
-    if (id) sessionStorage.setItem("healtrack.selectedOrderId", id);
-  }
-
-  const scenario = scenarios.find((item) => item.id === selectedId) || null;
-  const labBusy = Boolean(status?.activeRun) || currentRun?.status === "RUNNING" || submitting;
-
-  // Until the operator picks one, target the newest order whose rider is moving.
-  // const defaultTarget = targets.find((target) => target.simulationRunning) || targets[0];
-  // const targetId = orderId || (scenario?.requiresOrder === "optional" ? "" : String(defaultTarget?.id || ""));
-const savedTargetAvailable = targets.some(
-  (target) => String(target.id) === String(orderId)
-);
-
-const defaultTarget =
-  targets.find((target) => target.simulationRunning) || targets[0];
-
-const targetId = savedTargetAvailable
-  ? String(orderId)
-  : scenario?.requiresOrder === "optional"
-    ? ""
-    : String(defaultTarget?.id || "");
-  function selectScenario(id) {
-    setSelectedId(id);
-    setParams({});
-  }
-
-  async function startRun() {
-    if (!scenario) return;
-    setSubmitting(true);
+    setInjecting(true);
     setError("");
     setNotice("");
     try {
-      const body = { scenario: scenario.id, params: {} };
-      Object.entries(scenario.params || {}).forEach(([key, spec]) => {
-        body.params[key] = params[key] ?? spec.default;
+      const params = {};
+      if (scenarioId === "rider_tracking") {
+        params.mode = mode;
+        params.durationMs = Number(durationMs);
+      }
+      if (scenarioId === "osrm_outage") params.durationMs = Number(durationMs);
+      if (scenarioId === "db_failure") params.failCount = Number(failCount);
+
+      const attachOrder =
+        selectedScenario.requiresOrder !== "none" &&
+        (selectedScenario.requiresOrder !== "optional" || Boolean(orderId));
+      const result = await request("/api/chaos/runs", {
+        method: "POST",
+        body: {
+          scenario: scenarioId,
+          orderId: attachOrder ? orderId || null : null,
+          params,
+        },
       });
-      if (scenario.requiresOrder !== "none" && targetId) body.orderId = targetId;
-
-      const data = await request("/api/chaos/runs", { method: "POST", body: JSON.stringify(body) });
-      setCurrentIncident(null);
-      setCurrentRun(data.run);
-      setCurrentRunId(data.run.runId);
-      setNotice(`Run ${data.run.runId} started. Fault injection is in progress on the backend.`);
-      refresh();
+      setNotice(`${result.message || "Failure injection started."}${result.run?.runId ? ` Run ID: ${result.run.runId}` : ""}`);
+      await load();
     } catch (err) {
-      setError(err.message);
+      setError(err.message || "Failure injection request failed.");
     } finally {
-      setSubmitting(false);
+      setInjecting(false);
     }
   }
 
-  async function resetFaults() {
-    setError("");
-    try {
-      await request("/api/chaos/reset", { method: "POST" });
-      setNotice("All injected faults cleared. Incidents and run history are kept.");
-      refresh();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  // function viewRun(run) {
-  //   setCurrentIncident(null);
-  //   setCurrentRun(run);
-  //   setCurrentRunId(run.runId);
-  //   setSelectedId(run.scenario);
-  //   setParams(run.params || {});
-  //   if (run.orderId) updateOrderId(String(run.orderId));
-  // }
-  function viewRun(run) {
-  setCurrentIncident(null);
-  setCurrentRun(run);
-  setCurrentRunId(run.runId);
-  setSelectedId(run.scenario);
-  setParams(run.params || {});
-}
-
-  return {
-    status, scenarios, targets, runs, apiState, error, notice, setNotice,
-    selectedId, selectScenario, scenario, orderId: targetId, setOrderId: updateOrderId, params, setParams,
-    currentRun, currentIncident, labBusy, startRun, resetFaults, viewRun,
-  };
-}
-
-function ScenarioPicker({ scenarios, selectedId, selectScenario, labBusy }) {
-  return (
-    <section className="cs-card">
-      <p className="hl-eyebrow">Step 1</p>
-      <h2 className="cs-card__title">Choose a controlled failure</h2>
-      <div className="hl-scenarios" role="radiogroup" aria-label="Scenario">
-        {scenarios.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="radio"
-            aria-checked={selectedId === item.id}
-            className={`hl-scenario ${selectedId === item.id ? "is-selected" : ""}`}
-            onClick={() => selectScenario(item.id)}
-            disabled={labBusy}
-          >
-            <span className="hl-scenario__name">
-              {item.name}
-              {!item.available && <span className="cs-pill cs-pill--sm cs-pill--bad">Blocked</span>}
-            </span>
-            <span className="hl-scenario__desc">{item.description}</span>
-          </button>
-        ))}
-        {scenarios.length === 0 && <p className="hl-empty">Loading scenarios…</p>}
-      </div>
-    </section>
-  );
-}
-
-function RunConfig({ scenario, targets, orderId, setOrderId, params, setParams, labBusy, startRun, resetFaults, enabled, currentRun }) {
-  if (!scenario) return null;
-  const needsOrder = scenario.requiresOrder !== "none";
-  const target = targets.find((item) => String(item.id) === orderId);
-  const needsRunning = scenario.requiresOrder === "running";
-  const missingTarget = (scenario.requiresOrder === "running" || scenario.requiresOrder === "any") && !orderId;
-  const finished = currentRun && currentRun.status !== "RUNNING" && currentRun.scenario === scenario.id;
+  const activeRun = status?.activeRun;
+  const enabled = status?.enabled === true;
+  const canInject =
+    enabled &&
+    selectedScenario?.available !== false &&
+    !activeRun &&
+    !injecting &&
+    (!needsOrder(selectedScenario) || Boolean(orderId));
 
   return (
-    <section className="cs-card">
-      <p className="hl-eyebrow">Step 2</p>
-      <h2 className="cs-card__title">{scenario.name}</h2>
-      <div className="hl-config">
-        <dl>
-          <dt>Risk / scope</dt><dd>{scenario.risk}</dd>
-          <dt>Expected</dt><dd>{scenario.expected}</dd>
-        </dl>
-
-        {needsOrder && (
-          <div className="field">
-            <label className="field__label" htmlFor="chaosTarget">
-              Target order {scenario.requiresOrder === "optional" ? "(optional — uses its route)" : ""}
-            </label>
-            <select id="chaosTarget" className="hl-select" value={orderId} onChange={(event) => setOrderId(event.target.value)} disabled={labBusy}>
-              {scenario.requiresOrder === "optional" && <option value="">Default test route (hub → Ajmer Junction)</option>}
-              {targets.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.orderNumber.slice(-8)} · {item.customerName} · {item.status} · {item.simulationRunning ? "rider moving" : "rider stopped"}
-                </option>
-              ))}
-            </select>
-            {targets.length === 0 && <p className="hl-small">No undelivered orders. Create one in the Delivery console.</p>}
-          </div>
-        )}
-
-        {needsRunning && target && !target.simulationRunning && (
-          <p className="hl-callout">
-            This order's rider is not moving, so the run will be reported as BLOCKED. Start the rider in the{" "}
-            <Link className="cs-link" to="/console">Delivery console</Link> first.
-          </p>
-        )}
-
-        {Object.entries(scenario.params || {}).map(([key, spec]) => {
-          if (spec.appliesTo && params.mode !== spec.appliesTo && (params.mode || scenario.params.mode?.default) !== spec.appliesTo) {
-            return null;
-          }
-          return (
-            <div className="field" key={key}>
-              <label className="field__label" htmlFor={`param-${key}`}>
-                {key === "durationMs" ? "Fault duration (ms)" : key === "failCount" ? "Simulated failures" : "Mode"}
-                {spec.type === "number" && ` — ${spec.min}–${spec.max}`}
-              </label>
-              {spec.type === "enum" ? (
-                <select id={`param-${key}`} className="hl-select" value={params[key] ?? spec.default} disabled={labBusy}
-                  onChange={(event) => setParams({ ...params, [key]: event.target.value })}>
-                  {spec.values.map((value) => <option key={value} value={value}>{value}</option>)}
-                </select>
-              ) : (
-                <input id={`param-${key}`} className="hl-number" type="number" min={spec.min} max={spec.max} step={key === "failCount" ? 1 : 1000}
-                  value={params[key] ?? spec.default} disabled={labBusy}
-                  onChange={(event) => setParams({ ...params, [key]: Number(event.target.value) })} />
-              )}
-            </div>
-          );
-        })}
-
-        {!scenario.available && <p className="hl-callout hl-callout--bad">{scenario.unavailableReason}</p>}
-
-        <div className="hl-actions">
-          <button className="btn btn--primary" onClick={startRun} disabled={!enabled || labBusy || missingTarget}>
-            {labBusy ? "Run in progress…" : finished ? "Run again" : "Inject fault & run"}
-          </button>
-          <button className="btn btn--ghost" onClick={resetFaults} disabled={!enabled}>
-            Clear all faults
-          </button>
+    <div className="heal-shell">
+      <aside className="heal-sidebar">
+        <Link to="/" className="sidebar-brand"><span className="sidebar-brand__mark">H</span><span><b>HealTrack</b><small>CHAOS LAB</small></span></Link>
+        <div className="heal-side-label">TESTING</div>
+        <nav className="heal-nav">
+          <Link className="heal-nav-link" to="/healing"><span>◫</span>Reliability overview</Link>
+          <Link className="heal-nav-link" to="/healing/incidents"><span>⚑</span>Incidents</Link>
+          <Link className="heal-nav-link" to="/healing/diagnosis"><span>⌕</span>Diagnosis</Link>
+          <Link className="heal-nav-link" to="/healing/recovery"><span>✓</span>Recovery</Link>
+          <Link className="heal-nav-link active" to="/chaos"><span>⌁</span>Chaos Lab</Link>
+        </nav>
+        <div className="heal-side-bottom">
+          <Link to="/console" className="heal-back-link">← Delivery console</Link>
+          <Link to="/healing" className="heal-back-link">Reliability dashboard →</Link>
         </div>
-        <p className="hl-small">
-          Faults are bounded and auto-expire. "Clear all faults" stops any armed fault; it does not delete incidents.
-        </p>
-      </div>
-    </section>
-  );
-}
+      </aside>
 
-function LiveRun({ run, incident }) {
-  if (!run) {
-    return (
-      <section className="cs-card">
-        <p className="hl-eyebrow">Step 3</p>
-        <h2 className="cs-card__title">Live result</h2>
-        <p className="hl-empty">No run selected. Inject a fault, or pick a run from the history below.</p>
-      </section>
-    );
-  }
-
-  return (
-    <section className="cs-card" aria-live="polite">
-      <div className="hl-result">
-        <div className="hl-result__head">
+      <main className="heal-main">
+        <header className="heal-header">
           <div>
-            <p className="hl-eyebrow">Step 3 · Live result</p>
-            <h2 className="cs-card__title hl-mono">{run.runId}</h2>
-            <p className="hl-small">{run.scenario} · started {clockTime(run.startedAt)} · {run.triggeredBy}</p>
-          </div>
-          <span className={`cs-pill cs-pill--${RUN_TONE[run.status] || "info"}`}>
-            <span className="dot" />
-            {run.status}
-          </span>
-        </div>
-
-        <dl className="hl-kv">
-          <div><dt>Injected fault</dt><dd>{run.injectedFault}</dd></div>
-          <div><dt>Duration</dt><dd>{run.durationMs != null ? formatMs(run.durationMs) : "running…"}</dd></div>
-          <div><dt>Incident</dt><dd className="hl-mono">{run.incidentId || "not yet detected"}</dd></div>
-        </dl>
-
-        {run.observed && (
-          <p className={`hl-callout ${run.status === "PASSED" ? "hl-callout--ok" : run.status === "FAILED" || run.status === "BLOCKED" ? "hl-callout--bad" : ""}`}>
-            <strong>Observed:</strong> {run.observed}
-          </p>
-        )}
-
-        {incident && (
-          <div>
-            <p className="hl-eyebrow">Incident lifecycle (from the database)</p>
-            <LifecycleStrip incident={incident} />
-            <p className="hl-small">
-              TTD {formatMs(incident.detectionTimeMs)} · TTR {incident.status === "recovered" ? formatMs(incident.recoveryTimeMs) : "—"} · retries {incident.retryCount ?? 0} ·{" "}
-              <Link className="cs-link" to={`/healing?incident=${incident._id}`}>Open in Self-Healing Portal →</Link>
-            </p>
-          </div>
-        )}
-
-        <div>
-          <p className="hl-eyebrow">Run steps</p>
-          <ol className="hl-steps">
-            {(run.steps || []).map((item, index) => (
-              <li key={`${item.at}-${index}`}><time>{clockTime(item.at)}</time><span>{item.message}</span></li>
-            ))}
-          </ol>
-        </div>
-
-        {run.scenario === "process_crash" && run.status === "RUNNING" && (
-          <p className="hl-callout">The API process is restarting under PM2. This page keeps polling and updates when the API is back.</p>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function LabStatus({ status }) {
-  const routing = status?.routing;
-  const faults = status?.faults;
-  return (
-    <section className="cs-card">
-      <h2 className="cs-card__title">Armed faults</h2>
-      <ul className="hl-health">
-        <li>
-          <span>Routing wrapper<small>{routing?.chaosExpiresInMs ? `auto-off in ${formatMs(routing.chaosExpiresInMs)}` : "OSRM requests pass through"}</small></span>
-          <span className={`cs-pill cs-pill--sm cs-pill--${routing?.failureMode === "off" ? "ok" : "warn"}`}>{routing?.failureMode || "—"}</span>
-        </li>
-        <li>
-          <span>Routing circuit<small>{routing ? `${routing.consecutiveFailures} consecutive failures · cooldown ${formatMs(routing.cooldownRemainingMs)}` : ""}</small></span>
-          <span className={`cs-pill cs-pill--sm cs-pill--${statusTone(routing?.circuitState)}`}>{routing?.circuitState || "—"}</span>
-        </li>
-        <li>
-          <span>Tracking faults<small>{faults?.tracking?.length ? faults.tracking.map((f) => `${f.mode} on …${f.orderId.slice(-6)} (${formatMs(f.expiresInMs)} left)`).join(", ") : "none"}</small></span>
-          <span className={`cs-pill cs-pill--sm cs-pill--${faults?.tracking?.length ? "warn" : "ok"}`}>{faults?.tracking?.length || 0}</span>
-        </li>
-        <li>
-          <span>Database faults<small>{faults?.db ? `${faults.db.remaining} left on ${faults.db.op}` : "none"}</small></span>
-          <span className={`cs-pill cs-pill--sm cs-pill--${faults?.db ? "warn" : "ok"}`}>{faults?.db ? faults.db.remaining : 0}</span>
-        </li>
-        <li>
-          <span>Process supervisor<small>{status?.crashDemo?.reason || "Crash demo available"}</small></span>
-          <span className={`cs-pill cs-pill--sm cs-pill--${status?.supervised ? "ok" : "warn"}`}>{status?.supervised ? "PM2" : "none"}</span>
-        </li>
-      </ul>
-    </section>
-  );
-}
-
-function RunHistory({ runs, viewRun, currentRunId }) {
-  return (
-    <section className="cs-card">
-      <h2 className="cs-card__title">Run history</h2>
-      {runs.length === 0 ? (
-        <p className="hl-empty">No Chaos Lab runs yet.</p>
-      ) : (
-        <div className="hl-table-wrap">
-          <table className="hl-table">
-            <thead>
-              <tr><th>Run</th><th>Scenario</th><th>Result</th><th>Started</th><th>Duration</th><th>Observed</th></tr>
-            </thead>
-            <tbody>
-              {runs.map((run) => (
-                <tr key={run.runId} className={`is-clickable ${currentRunId === run.runId ? "is-selected" : ""}`} onClick={() => viewRun(run)}>
-                  <td className="hl-mono">{run.runId}</td>
-                  <td>{run.scenario}</td>
-                  <td><span className={`cs-pill cs-pill--sm cs-pill--${RUN_TONE[run.status] || "info"}`}>{run.status}</span></td>
-                  <td className="num">{timeAgo(run.startedAt)}</td>
-                  <td className="num">{run.durationMs != null ? formatMs(run.durationMs) : "—"}</td>
-                  <td className="hl-muted">{run.observed || "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  );
-}
-
-export default function ChaosLab() {
-  const c = useChaosLab();
-  const enabled = Boolean(c.status?.enabled);
-  const apiLabel = { online: "API connected", offline: "API offline", checking: "Checking API" }[c.apiState];
-
-  const statusPill = useMemo(() => {
-    if (!c.status) return ["info", "Loading"];
-    return enabled ? ["ok", "Chaos Lab enabled · localhost only"] : ["bad", "Chaos Lab disabled"];
-  }, [c.status, enabled]);
-
-  return (
-    <>
-      <ConsoleNav apiState={c.apiState} apiLabel={apiLabel} />
-      <main className="container cs-page">
-        <div className="cs-head hl-head">
-          <div>
+            <span className="eyebrow">ADMINISTRATOR / CONTROLLED TESTING</span>
             <h1>Chaos Lab</h1>
-            <p>Inject a bounded, test-only failure on the backend and watch HealTrack detect, recover and verify it.</p>
+            <p>Inject a controlled fault, observe the linked incident and customer tracking notice, then use the separate admin recovery workflow.</p>
           </div>
-          <div className="hl-head__meta">
-            <span className={`cs-pill cs-pill--${statusPill[0]}`}><span className="dot" />{statusPill[1]}</span>
-            <Link className="btn btn--ghost btn--sm" to="/healing">Self-Healing Portal →</Link>
-          </div>
+          <button className="btn btn--ghost btn--sm" onClick={load}>↻ Refresh</button>
+        </header>
+
+        <div className="chaos-warning">
+          <b>Safety boundary</b>
+          <p>Chaos Lab requires an authenticated admin, local development mode and the server-side Chaos Lab guard. Never run process-crash tests or controlled faults against production or real customer deliveries.</p>
+          <p><b>Database scenario:</b> uses an isolated reliability probe; it does not disable MongoDB or interrupt real customer order writes. <b>Invalid GPS:</b> rejects bad coordinates and preserves the last valid location.</p>
         </div>
 
-        {c.status && !enabled && <div className="cs-notice cs-notice--bad" role="alert">{c.status.reason}</div>}
-        {c.error && <div className="cs-notice cs-notice--bad" role="alert">{c.error}</div>}
-        {c.notice && <div className="cs-notice cs-notice--ok" role="status">{c.notice}</div>}
+        {error && <div className="heal-alert"><b>Backend request failed</b><span>{error}</span></div>}
+        {notice && <div className="heal-note" role="status"><b>Injection response</b><p>{notice}</p></div>}
 
-        <div className="hl-grid">
-          <div className="hl-stack">
-            <div className="hl-two">
-              <ScenarioPicker {...c} />
-              <RunConfig {...c} enabled={enabled} />
+        <section className="heal-metrics">
+          <article className="heal-metric"><small>CHAOS LAB</small><strong>{loading ? "…" : enabled ? "ENABLED" : "DISABLED"}</strong><span>{status?.reason || "Server safety guard"}</span></article>
+          <article className="heal-metric"><small>ACTIVE RUN</small><strong>{activeRun ? "RUNNING" : "NONE"}</strong><span>{activeRun?.scenario || "No active experiment"}</span></article>
+          <article className="heal-metric"><small>OPEN FAULTS</small><strong>{(status?.faults?.tracking?.length || 0) + (status?.faults?.db ? 1 : 0) + (status?.routing?.failureMode && status.routing.failureMode !== "off" ? 1 : 0)}</strong><span>Server-reported injected faults</span></article>
+          <article className="heal-metric"><small>RECENT RUNS</small><strong>{runs.length}</strong><span>Latest backend run records</span></article>
+        </section>
+
+        {!enabled && !loading && (
+          <div className="heal-alert"><b>Chaos Lab is disabled</b><span>{status?.reason || "Enable the development-only Chaos Lab in the server environment, then restart the API."}</span></div>
+        )}
+
+        <section className="heal-table-wrap">
+          <div className="heal-table-head"><div><h2>Inject a failure</h2><p>Select one backend-defined scenario. The server validates all parameters before injection.</p></div></div>
+          <div className="heal-records" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 12 }}>
+            {scenarios.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                onClick={() => setScenarioId(item.id)}
+                className="heal-record"
+                style={{
+                  display: "block",
+                  textAlign: "left",
+                  padding: 16,
+                  cursor: "pointer",
+                  border: scenarioId === item.id ? "2px solid var(--accent, #5b8def)" : undefined,
+                  background: scenarioId === item.id ? "var(--surface-2, rgba(100,120,160,.08))" : undefined,
+                }}
+              >
+                <b>{SCENARIO_LABELS[item.id] || item.name}</b>
+                <p>{item.description}</p>
+                <small>{item.risk}</small>
+                {item.available === false && <p className="heal-status bad">{item.unavailableReason || "Unavailable"}</p>}
+                <span className={`heal-status ${item.available === false ? "bad" : "info"}`}>{item.available === false ? "Unavailable" : item.requiresOrder === "running" ? "Running rider required" : item.requiresOrder === "any" ? "Order required" : item.requiresOrder === "optional" ? "Order optional" : "System test"}</span>
+              </button>
+            ))}
+          </div>
+
+          {selectedScenario && (
+            <div style={{ padding: 18 }}>
+              <h3>{SCENARIO_LABELS[selectedScenario.id] || selectedScenario.name}</h3>
+              <p>{selectedScenario.expected}</p>
+
+              {selectedScenario.requiresOrder !== "none" && (
+                <label style={{ display: "block", margin: "14px 0" }}>
+                  <b>Test order {selectedScenario.requiresOrder === "optional" ? "(optional)" : ""}</b>
+                  <select value={orderId} onChange={(event) => setOrderId(event.target.value)} style={{ display: "block", width: "100%", marginTop: 8, padding: 10 }}>
+                    {selectedScenario.requiresOrder === "optional" && <option value="">Run as global routing test</option>}
+                    {eligibleTargets.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.orderNumber || String(item.id).slice(-8)} · {item.status} · {item.simulationRunning ? "Rider running" : "Rider stopped"}
+                      </option>
+                    ))}
+                  </select>
+                  {needsOrder(selectedScenario) && eligibleTargets.length === 0 && <small>No eligible test order. Create an order; for rider failure, start its rider simulation and move it to Out for Delivery.</small>}
+                </label>
+              )}
+
+              {selectedScenario.id === "rider_tracking" && (
+                <div style={{ display: "grid", gap: 10, maxWidth: 420 }}>
+                  <label>Failure mode
+                    <select value={mode} onChange={(event) => setMode(event.target.value)}>
+                      <option value="stuck_worker">Stuck tracking worker</option>
+                      <option value="device_offline">Rider device offline</option>
+                    </select>
+                  </label>
+                  {mode === "device_offline" && <label>Offline duration (milliseconds)
+                    <input type="number" min="5000" max="30000" step="1000" value={durationMs} onChange={(event) => setDurationMs(event.target.value)} />
+                  </label>}
+                </div>
+              )}
+
+              {selectedScenario.id === "osrm_outage" && (
+                <label style={{ display: "block", maxWidth: 420 }}>Outage duration (milliseconds)
+                  <input type="number" min="3000" max="20000" step="1000" value={durationMs} onChange={(event) => setDurationMs(event.target.value)} />
+                </label>
+              )}
+
+              {selectedScenario.id === "db_failure" && (
+                <label style={{ display: "block", maxWidth: 420 }}>Number of probe write failures
+                  <input type="number" min="1" max="5" step="1" value={failCount} onChange={(event) => setFailCount(event.target.value)} />
+                </label>
+              )}
+
+              <div className="heal-header-actions" style={{ justifyContent: "flex-start", marginTop: 18 }}>
+                <button className="btn btn--primary" disabled={!canInject} onClick={injectFailure}>
+                  {injecting ? "Injecting…" : "Inject selected failure"}
+                </button>
+                {activeRun && <span className="heal-status warn">Another run is active: {activeRun.scenario}</span>}
+              </div>
+              {selectedScenario.id === "process_crash" && <p className="heal-status bad">High risk: this deliberately exits the API process. Use only with local PM2 supervision.</p>}
             </div>
-            <LiveRun run={c.currentRun} incident={c.currentIncident} />
-          </div>
-          <div className="hl-stack">
-            <LabStatus status={c.status} />
-          </div>
-        </div>
+          )}
+        </section>
 
-        <div style={{ marginTop: 24 }}>
-          <RunHistory runs={c.runs} viewRun={c.viewRun} currentRunId={c.currentRun?.runId} />
-        </div>
+        <section className="heal-table-wrap">
+          <div className="heal-table-head"><div><h2>Recent injection runs</h2><p>Run status reports test execution, not incident recovery. Recovery still requires admin approval and verification.</p></div></div>
+          {runs.length ? (
+            <div className="heal-records">
+              {runs.map((run) => (
+                <article className="heal-record" key={run.runId}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                    <b>{SCENARIO_LABELS[run.scenario] || run.scenario}</b>
+                    <span className={`heal-status ${statusTone(run.status)}`}>{run.status}</span>
+                  </div>
+                  <small>{run.runId} · {run.orderId ? `Order ${String(run.orderId).slice(-8)}` : "Global/system test"} · {timeAgo(run.startedAt)}</small>
+                  {run.incidentId && <small>Incident: {run.incidentId}</small>}
+                  {run.observed && <p>{run.observed}</p>}
+                </article>
+              ))}
+            </div>
+          ) : <div className="heal-empty"><h2>No injection runs yet</h2><p>Controlled test runs will appear here after an admin starts a scenario.</p></div>}
+        </section>
       </main>
-    </>
+    </div>
   );
 }

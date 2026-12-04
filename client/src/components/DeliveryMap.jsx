@@ -1,220 +1,318 @@
-  import { useEffect } from "react";
-  import L from "leaflet";
-  import {
-    MapContainer,
-    TileLayer,
-    Marker,
-    Popup,
-    Polyline,
-    useMap,
-  } from "react-leaflet";
-  import "leaflet/dist/leaflet.css";
 
-  const riderIcon = L.icon({
-    iconUrl:
-      "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon.png",
-    iconRetinaUrl:
-      "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon-2x.png",
-    shadowUrl:
-      "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png",
-    iconSize: [25, 41],
-    iconAnchor: [12, 41],
-    popupAnchor: [1, -34],
-  });
+/* eslint-disable react-hooks/exhaustive-deps */
+import { useEffect, useMemo, useRef } from "react";
+import L from "leaflet";
+import {
+  MapContainer,
+  TileLayer,
+  Marker,
+  Popup,
+  Polyline,
+  useMap,
+} from "react-leaflet";
+import "leaflet/dist/leaflet.css";
 
-  const pickupIcon = L.divIcon({
-    className: "healtrack-map-icon",
-    html: '<div style="background:#48e0d0;color:#07111d;width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:3px solid white;font-weight:800;box-shadow:0 2px 12px #0005">P</div>',
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
-  });
+const riderIcon = L.divIcon({
+  className: "healtrack-map-icon",
+  html: `<div style="
+    width:40px;height:40px;display:grid;place-items:center;
+    border:3px solid white;border-radius:50%;
+    background:#2864e8;color:white;font-size:20px;
+    box-shadow:0 3px 14px #102b5260;">🏍️</div>`,
+  iconSize: [40, 40],
+  iconAnchor: [20, 20],
+});
 
-  const destinationIcon = L.divIcon({
-    className: "healtrack-map-icon",
-    html: '<div style="background:#5c8dff;color:white;width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:3px solid white;font-weight:800;box-shadow:0 2px 12px #0005">D</div>',
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
-  });
+const pickupIcon = L.divIcon({
+  className: "healtrack-map-icon",
+  html: `<div style="
+    width:32px;height:32px;display:grid;place-items:center;
+    border:3px solid white;border-radius:50%;
+    background:#12a78b;color:white;font-weight:900;
+    box-shadow:0 2px 12px #0004;">P</div>`,
+  iconSize: [32, 32],
+  iconAnchor: [16, 16],
+});
 
-  function FollowRider({ position }) {
-    const map = useMap();
+const destinationIcon = L.divIcon({
+  className: "healtrack-map-icon",
+  html: `<div style="
+    width:32px;height:32px;display:grid;place-items:center;
+    border:3px solid white;border-radius:50%;
+    background:#e34b58;color:white;font-weight:900;
+    box-shadow:0 2px 12px #0004;">D</div>`,
+  iconSize: [32, 32],
+  iconAnchor: [16, 16],
+});
 
-    useEffect(() => {
-      if (position) {
-        map.panTo(position, { animate: true, duration: 0.6 });
-      }
-    }, [position, map]);
+function validPoint(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
 
-    return null;
-  }
+// Fit the complete route when its endpoints or markers change.
+function FitRoute({ points }) {
+  const map = useMap();
+  const firstFit = useRef(true);
 
-  function FitRoute({ routePositions, pickupPosition, destinationPosition }) {
-    const map = useMap();
-
-    useEffect(() => {
-      const points = [
-        ...(routePositions || []),
-        ...(pickupPosition ? [pickupPosition] : []),
-        ...(destinationPosition ? [destinationPosition] : []),
-      ];
-
-      if (points.length > 1) {
-        map.fitBounds(L.latLngBounds(points), {
-          padding: [35, 35],
-          maxZoom: 15,
-        });
-      } else if (points.length === 1) {
-        map.setView(points[0], 15);
-      }
-    }, [map, routePositions, pickupPosition, destinationPosition]);
-
-    return null;
-  }
-
-  export default function DeliveryMap({
-    location,
-    pickupLocation,
-    destinationLocation,
-    routeCoordinates = [],
-  }) {
-    const latitude = Number(location?.latitude);
-    const longitude = Number(location?.longitude);
-
-    if (
-      !Number.isFinite(latitude) ||
-      !Number.isFinite(longitude) ||
-      latitude < -90 ||
-      latitude > 90 ||
-      longitude < -180 ||
-      longitude > 180
-    ) {
-      return <p>Waiting for valid rider coordinates...</p>;
+  useEffect(() => {
+    if (points.length > 1) {
+      map.fitBounds(L.latLngBounds(points), {
+        padding: [45, 45],
+        maxZoom: 15,
+      });
+    } else if (points.length === 1) {
+      map.setView(points[0], 14);
     }
 
-    const riderPosition = [latitude, longitude];
+    firstFit.current = false;
+  }, [map, points]);
 
-    const pickupLat = Number(pickupLocation?.latitude);
-    const pickupLng = Number(pickupLocation?.longitude);
+  return null;
+}
 
-    const destinationLat = Number(destinationLocation?.latitude);
-    const destinationLng = Number(destinationLocation?.longitude);
+// Do not pan on the first render; follow the rider on later updates.
+function FollowRider({ position }) {
+  const map = useMap();
+  const previousPosition = useRef(null);
 
-    const validPickup =
-      Number.isFinite(pickupLat) &&
-      Number.isFinite(pickupLng) &&
-      pickupLocation?.latitude != null &&
-      pickupLocation?.longitude != null;
+  useEffect(() => {
+    if (!position) return;
 
-    const validDestination =
-      Number.isFinite(destinationLat) &&
-      Number.isFinite(destinationLng) &&
-      destinationLocation?.latitude != null &&
-      destinationLocation?.longitude != null;
+    const changed =
+      !previousPosition.current ||
+      previousPosition.current[0] !== position[0] ||
+      previousPosition.current[1] !== position[1];
 
-    // Backend stores route coordinates as [longitude, latitude].
-    // Leaflet expects [latitude, longitude].
-    const routePositions = routeCoordinates
+    if (changed && previousPosition.current) {
+      map.panTo(position, {
+        animate: true,
+        duration: 0.7,
+      });
+    }
+
+    previousPosition.current = position;
+  }, [position?.[0], position?.[1], map]);
+
+  return null;
+}
+
+export default function DeliveryMap({
+  location,
+  pickupLocation,
+  destinationLocation,
+  routeCoordinates = [],
+  routeProgress = 0,
+  theme = "light",
+}) {
+  const lat = Number(location?.latitude);
+  const lng = Number(location?.longitude);
+
+  const riderValid =
+    location?.latitude != null &&
+    location?.longitude != null &&
+    validPoint(lat, lng);
+
+  const riderPosition = riderValid ? [lat, lng] : null;
+
+  const pickupLat = Number(pickupLocation?.latitude);
+  const pickupLng = Number(pickupLocation?.longitude);
+
+  const destinationLat = Number(destinationLocation?.latitude);
+  const destinationLng = Number(destinationLocation?.longitude);
+
+  const pickupPosition = validPoint(pickupLat, pickupLng)
+    ? [pickupLat, pickupLng]
+    : null;
+
+  const destinationPosition = validPoint(
+    destinationLat,
+    destinationLng
+  )
+    ? [destinationLat, destinationLng]
+    : null;
+
+  // Backend route coordinates are [longitude, latitude].
+  const routePositions = useMemo(() => {
+    if (!Array.isArray(routeCoordinates)) return [];
+
+    return routeCoordinates
       .filter(
         (point) =>
           Array.isArray(point) &&
           point.length >= 2 &&
-          Number.isFinite(Number(point[0])) &&
-          Number.isFinite(Number(point[1]))
+          validPoint(Number(point[1]), Number(point[0]))
       )
-      .map(([lng, lat]) => [Number(lat), Number(lng)]);
+      .map((point) => [
+        Number(point[1]),
+        Number(point[0]),
+      ]);
+  }, [routeCoordinates]);
 
-    const pickupPosition = validPickup ? [pickupLat, pickupLng] : null;
-    const destinationPosition = validDestination
-      ? [destinationLat, destinationLng]
-      : null;
+  const safeProgress = Math.max(
+    0,
+    Math.min(
+      routePositions.length - 1,
+      Number.isFinite(Number(routeProgress))
+        ? Math.floor(Number(routeProgress))
+        : 0
+    )
+  );
 
-    return (
-      <div style={{ position: "relative" }}>
-        <MapContainer
-          center={riderPosition}
-          zoom={14}
-          scrollWheelZoom
-          style={{
-            height: "400px",
-            width: "100%",
-            borderRadius: "14px",
-            background: "#e8edf2",
-          }}
-        >
-          <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+  const completedRoute = routePositions.slice(
+    0,
+    safeProgress + 1
+  );
+
+  const remainingRoute = routePositions.slice(safeProgress);
+
+  // const fitPoints = [
+  //   ...routePositions,
+  //   ...(pickupPosition ? [pickupPosition] : []),
+  //   ...(destinationPosition ? [destinationPosition] : []),
+  // ];
+  const fitPoints = useMemo(
+  () => [
+    ...routePositions,
+    ...(pickupPosition ? [pickupPosition] : []),
+    ...(destinationPosition ? [destinationPosition] : []),
+  ],
+  [
+    routePositions,
+    pickupPosition?.[0],
+    pickupPosition?.[1],
+    destinationPosition?.[0],
+    destinationPosition?.[1],
+  ]
+);
+
+  const center =
+    pickupPosition ||
+    destinationPosition ||
+    riderPosition ||
+    [26.4499, 74.6399];
+
+  // const tileUrl =
+  //   theme === "dark"
+  //     ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+  //     : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+  // Use OpenStreetMap tiles in both themes.
+// This avoids the Carto API-key error.
+const tileUrl = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+
+  return (
+    <div className="healtrack-map-wrap">
+      <MapContainer
+        center={center}
+        zoom={13}
+        scrollWheelZoom={true}
+        style={{
+          height: "400px",
+          width: "100%",
+          borderRadius: "14px",
+          background: "#e8edf2",
+        }}
+      >
+        <TileLayer
+          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+          url={tileUrl}
+        />
+
+        <FitRoute points={fitPoints} />
+
+        {routePositions.length > 1 && (
+          <Polyline
+            positions={remainingRoute}
+            pathOptions={{
+              color: "#2864e8",
+              weight: 5,
+              opacity: 0.85,
+              dashArray: "8 7",
+            }}
           />
+        )}
 
-          <FollowRider position={riderPosition} />
-
-          <FitRoute
-            routePositions={routePositions}
-            pickupPosition={pickupPosition}
-            destinationPosition={destinationPosition}
+        {completedRoute.length > 1 && (
+          <Polyline
+            positions={completedRoute}
+            pathOptions={{
+              color: "#12a78b",
+              weight: 6,
+              opacity: 0.95,
+            }}
           />
+        )}
 
-          {routePositions.length > 1 && (
-            <Polyline
-              positions={routePositions}
-              pathOptions={{
-                color: "#3478f6",
-                weight: 5,
-                opacity: 0.9,
-              }}
-            />
-          )}
-
-          {pickupPosition && (
-            <Marker position={pickupPosition} icon={pickupIcon}>
-              <Popup>
-                <strong>Pickup Hub</strong>
-                <br />
-                {pickupLocation.name || "Starting point"}
-              </Popup>
-            </Marker>
-          )}
-
-          {destinationPosition && (
-            <Marker position={destinationPosition} icon={destinationIcon}>
-              <Popup>
-                <strong>Delivery Destination</strong>
-                <br />
-                {destinationLocation.name || "Destination"}
-              </Popup>
-            </Marker>
-          )}
-
-          <Marker position={riderPosition} icon={riderIcon}>
+        {pickupPosition && (
+          <Marker position={pickupPosition} icon={pickupIcon}>
             <Popup>
-              <strong>HealTrack Rider</strong>
+              <b>Pickup point</b>
               <br />
-              Live simulated delivery location
+              {pickupLocation?.name || "Starting point"}
             </Popup>
           </Marker>
-        </MapContainer>
+        )}
 
-        <div
-          style={{
-            position: "absolute",
-            zIndex: 500,
-            left: 12,
-            bottom: 12,
-            display: "flex",
-            gap: 12,
-            flexWrap: "wrap",
-            padding: "9px 12px",
-            borderRadius: 9,
-            background: "rgba(10, 19, 33, 0.92)",
-            color: "#edf3ff",
-            fontSize: 11,
-            pointerEvents: "none",
-          }}
-        >
-          <span>● Pickup</span>
-          <span style={{ color: "#86adff" }}>● Destination</span>
-          <span>— Road route</span>
+        {destinationPosition && (
+          <Marker
+            position={destinationPosition}
+            icon={destinationIcon}
+          >
+            <Popup>
+              <b>Delivery destination</b>
+              <br />
+              {destinationLocation?.name || "Destination"}
+            </Popup>
+          </Marker>
+        )}
+
+        {riderPosition && (
+          <>
+            <Marker position={riderPosition} icon={riderIcon}>
+              <Popup>
+                <b>HealTrack delivery rider</b>
+                <br />
+                Live rider position
+              </Popup>
+            </Marker>
+
+            <FollowRider position={riderPosition} />
+          </>
+        )}
+      </MapContainer>
+
+      {!routePositions.length && (
+        <div className="map-waiting-note">
+          Route is not available yet. Waiting for route coordinates.
         </div>
+      )}
+
+      {!riderValid && (
+        <div className="map-waiting-note">
+          Rider is waiting for the delivery operator to start tracking.
+        </div>
+      )}
+
+      <div className="map-legend">
+        <span>
+          <i className="map-dot map-dot--pickup" /> Pickup
+        </span>
+        <span>
+          <i className="map-dot map-dot--rider" /> Rider
+        </span>
+        <span>
+          <i className="map-dot map-dot--destination" /> Destination
+        </span>
+        <span>
+          <i className="map-line" /> Route
+        </span>
       </div>
-    );
-  }
+    </div>
+  );
+}

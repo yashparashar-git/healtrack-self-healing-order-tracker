@@ -1,16 +1,59 @@
-# React + Vite
+# HealTrack Client
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React + Vite frontend for HealTrack order delivery and self-healing operations.
 
-Currently, two official plugins are available:
+## Setup
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+1. Install Node.js 22.12+ (Vite 8 requirement) and npm.
+2. Open this `client` directory in a terminal.
+3. Install dependencies:
 
-## React Compiler
+   ```bash
+   npm install
+   ```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+4. Copy `.env.example` to `.env` and set `VITE_API_URL` to your backend URL.
+5. Start the frontend:
 
-## Expanding the ESLint configuration
+   ```bash
+   npm run dev
+   ```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+6. Check code quality and production compilation:
+
+   ```bash
+   npm run lint
+   npm run build
+   ```
+
+## Main routes
+
+- `/` – Public HealTrack landing page
+- `/login` – Shared customer/admin login
+- `/register` – Customer registration
+- `/app` – Authenticated workspace selector
+- `/order`, `/checkout`, `/payment`, `/track` – Customer order journey (login required)
+- `/console` – Admin delivery console
+- `/healing` – Self-Healing overview
+- `/healing/tracking` – Tracking reliability
+- `/healing/incidents` – Incident list
+- `/healing/diagnosis` – Diagnosis workspace shell
+- `/healing/recovery` – Manual recovery workflow shell
+- `/healing/reports` – Reliability reporting shell
+- `/chaos` – Chaos configuration view
+
+## Authentication
+
+The frontend uses the existing backend endpoints:
+
+- `POST /api/auth/register`
+- `POST /api/auth/login`
+- `GET /api/auth/me`
+
+JWT is stored in browser localStorage under `healtrack_token`; user profile is cached under `healtrack_user`. The shared API helper attaches the Bearer token to requests. Registration creates a customer account; administrator accounts should continue to be provisioned through the backend admin seed process.
+
+## Backend integration notes
+
+The existing order and reliability API paths are used where their contracts were supplied. Diagnosis, AI/LLM, recovery approval/execution and the Chaos Lab fault-injection actions still require their backend services/API contracts. The UI does not fabricate diagnosis output or execute recovery automatically.
+
+**Security requirement:** frontend route guards are not a security boundary. Protect admin-only order, simulation, reliability and chaos endpoints on the Express server with JWT authentication and admin-role authorization. Enforce payment/COD eligibility in the server's rider-start endpoint as well as in the UI.
