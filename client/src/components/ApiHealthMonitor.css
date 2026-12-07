@@ -1,0 +1,129 @@
+.api-health-banner {
+  position: fixed;
+  top: 88px;
+  right: 24px;
+  z-index: 9999;
+
+  display: flex;
+  align-items: center;
+  gap: 14px;
+
+  width: min(460px, calc(100vw - 32px));
+  padding: 18px;
+
+  border: 1px solid;
+  border-radius: 12px;
+
+  box-sizing: border-box;
+
+  font-family: inherit;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
+
+  animation: api-health-enter 0.25s ease-out;
+}
+
+.api-health-unavailable {
+  background: #fff7ed;
+  border-color: #fdba74;
+  color: #9a3412;
+}
+
+.api-health-recovered {
+  background: #f0fdf4;
+  border-color: #86efac;
+  color: #166534;
+}
+
+.api-health-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+
+  border: 1px solid currentColor;
+  border-radius: 50%;
+
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.api-health-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.api-health-content strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 5px;
+}
+
+.api-health-content p {
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0;
+  color: inherit;
+}
+
+.api-health-spinner {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+
+  animation: api-health-spin 0.8s linear infinite;
+}
+
+[data-theme="dark"] .api-health-unavailable {
+  background: #2b2119;
+  border-color: #92400e;
+  color: #fdba74;
+}
+
+[data-theme="dark"] .api-health-recovered {
+  background: #10271f;
+  border-color: #166534;
+  color: #86efac;
+}
+
+@keyframes api-health-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes api-health-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 600px) {
+  .api-health-banner {
+    top: 80px;
+    right: 16px;
+    left: 16px;
+    width: auto;
+    padding: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .api-health-banner,
+  .api-health-spinner {
+    animation: none;
+  }
+}

@@ -1,0 +1,30 @@
+node_modules/
+dist/
+build/
+
+# Environment and secret protection
+.env
+.env.*
+*.env
+*.env.*
+*.pem
+*.key
+
+# Git files
+.git
+.gitignore
+
+# Logs
+*.log
+logs/
+
+# Backups
+*.zip
+*.rar
+*.bak
+
+# Editor and system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
