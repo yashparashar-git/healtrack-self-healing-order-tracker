@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Environment files and secrets
+.env
+.env.*
+*.env
+*.env.*
+*.pem
+*.key
+
+# Git files
+.git
+.gitignore
+
+# Logs and process manager
+logs/
+*.log
+.pm2/
+
+# Backup files
+backups/
+*.zip
+*.rar
+*.bak
+
+# Build output
+dist/
+build/
+
+# Editor configuration
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db

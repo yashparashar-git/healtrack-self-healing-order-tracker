@@ -1,0 +1,40 @@
+# Local Python environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Environment files and secrets
+.env
+.env.*
+*.env
+*.env.*
+*.pem
+*.key
+
+# Backup files
+*.zip
+*.rar
+*.bak
+
+# Git files
+.git
+.gitignore
+
+# Logs
+*.log
+logs/
+
+# Editor configuration
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db

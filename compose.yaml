@@ -1,0 +1,98 @@
+name: healtrack
+
+services:
+  diagnosis:
+    container_name: healtrack-diagnosis
+    image: healtrack-diagnosis:1.0
+    build:
+      context: ./diagnosis-service
+      dockerfile: Dockerfile
+    env_file:
+      - ./diagnosis-service/.env
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - healtrack-network
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 20s
+
+  api:
+    container_name: healtrack-api
+    image: healtrack-backend:1.0
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    env_file:
+      - ./server/.env
+    environment:
+      NODE_ENV: development
+      ENABLE_CHAOS_LAB: "true"
+      ENABLE_CRASH_DEMO: "true"
+      ENABLE_DOCKER_CHAOS: "true"
+      CHAOS_DOCKER_GATEWAY: "172.18.0.1"
+      DIAGNOSIS_SERVICE_URL: "http://healtrack-diagnosis:8000"
+      CLIENT_URL: "http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173,http://127.0.0.1:5174"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5000:5000"
+    networks:
+      - healtrack-network
+    depends_on:
+      diagnosis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:5000/api/health').then(async r => {const d = await r.json(); process.exit(r.ok && d.success === true && d.database === 'connected' ? 0 : 1)}).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 40s
+
+  customer:
+    container_name: healtrack-customer
+    image: healtrack-customer:1.0
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: "http://localhost:5000"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5173:80"
+    networks:
+      - healtrack-network
+    depends_on:
+      api:
+        condition: service_healthy
+
+  selfhealing:
+    container_name: healtrack-selfhealing
+    image: healtrack-selfhealing:1.0
+    build:
+      context: ./selfhealing
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5174:80"
+    networks:
+      - healtrack-network
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  healtrack-network:
+    external: true
+    name: healtrack-network
